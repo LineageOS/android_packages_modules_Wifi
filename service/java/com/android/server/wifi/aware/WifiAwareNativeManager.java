@@ -25,9 +25,12 @@ import android.util.Log;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.server.wifi.HalDeviceManager;
 import com.android.server.wifi.MainlineSupplicantAidlManager;
+import com.android.server.wifi.SelfRecovery;
 import com.android.server.wifi.WifiInjector;
+import com.android.server.wifi.WifiMetrics;
 import com.android.server.wifi.WifiNative;
 import com.android.server.wifi.hal.WifiNanIface;
+import com.android.server.wifi.proto.WifiStatsLog;
 import com.android.wifi.flags.FeatureFlags;
 
 import java.io.FileDescriptor;
@@ -44,6 +47,7 @@ public class WifiAwareNativeManager {
     private final HalDeviceManager mHalDeviceManager;
     private final WifiNative mWifiNative;
     private final MainlineSupplicantAidlManager mMainlineSupplicant;
+    private final SelfRecovery mSelfRecovery;
     private Handler mHandler;
     private final WifiAwareNativeCallback mWifiAwareNativeCallback;
     private final FeatureFlags mFeatureFlags;
@@ -53,7 +57,30 @@ public class WifiAwareNativeManager {
     private final WifiContext mContext;
     private InterfaceDestroyedListener mInterfaceDestroyedListener;
     private final SupplicantDeathHandler mSupplicantDeathHandler = new SupplicantDeathHandler();
+    private final WifiMetrics mWifiMetrics;
     private int mReferenceCount = 0;
+    // All accesses to mPendingParentIface must occur on the Aware handler thread (mHandler)
+    // to ensure visibility and prevent race conditions without requiring volatile or locks.
+    private String mPendingParentIface = null;
+    private final WifiNative.SupplicantIfaceListener mSupplicantIfaceListener =
+            new WifiNative.SupplicantIfaceListener() {
+                @Override
+                public void onIfaceStateChanged(String ifaceName, boolean isAdded) {
+                    // Supplicant callbacks may arrive on a different thread
+                    // (e.g. Wi-Fi main thread). Post to mHandler immediately so
+                    // mPendingParentIface is accessed exclusively on the Aware handler thread.
+                    mHandler.post(() -> {
+                        if (isAdded && mPendingParentIface != null
+                                && mPendingParentIface.equals(ifaceName)) {
+                            Log.i(TAG, "Parent interface " + ifaceName
+                                    + " is now ready in supplicant. "
+                                    + "Retrying Aware initialization.");
+                            clearPendingParentIfaceAndListener();
+                            mWifiAwareStateManager.tryToGetAwareCapability();
+                        }
+                    });
+                }
+            };
 
     WifiAwareNativeManager(WifiAwareStateManager awareStateManager,
             HalDeviceManager halDeviceManager,
@@ -68,6 +95,8 @@ public class WifiAwareNativeManager {
         mWifiAwareNativeCallback = wifiAwareNativeCallback;
         mMainlineSupplicant = wifiInjector.getMainlineSupplicantAidlManager();
         mContext = wifiInjector.getContext();
+        mSelfRecovery = wifiInjector.getSelfRecovery();
+        mWifiMetrics = wifiInjector.getWifiMetrics();
     }
 
     /**
@@ -106,13 +135,21 @@ public class WifiAwareNativeManager {
                         // only care about isStarted (Wi-Fi started) not isReady - since if not
                         // ready then Wi-Fi will also be down.
                         if (mHalDeviceManager.isStarted()) {
+                            // Skip NAN interface creation while recovery is in progress to avoid
+                            // interfering with the recovery process and causing a recovery loop.
+                            if (mSelfRecovery.isRecoveryInProgress()) {
+                                Log.d(TAG, "onStatusChanged: HAL started but recovery in"
+                                        + " progress, skip tryToGetAwareCapability");
+                                return;
+                            }
                             mWifiAwareStateManager.tryToGetAwareCapability();
                         } else {
                             awareIsDown(mWifiAwareStateManager.isD2dAllowedWhenStaDisabled());
                         }
                     }
                 }, mHandler);
-        if (mHalDeviceManager.isStarted()) {
+        if ((mHalDeviceManager.isStarted() || mWifiAwareStateManager.isD2dAllowedWhenStaDisabled())
+                && !mSelfRecovery.isRecoveryInProgress()) {
             mWifiAwareStateManager.tryToGetAwareCapability();
         }
     }
@@ -158,9 +195,46 @@ public class WifiAwareNativeManager {
             return;
         }
         if (mVerboseLoggingEnabled) Log.v(TAG, "Obtained a WifiNanIface");
+        boolean configWifiAwareUseSupplicant = mContext.getResourceCache().getBoolean(
+                com.android.wifi.resources.R.bool.config_wifiAwareUseSupplicant);
+        Log.d(TAG, "config_wifiAwareUseSupplicant: " + configWifiAwareUseSupplicant);
         boolean useSupplicant = mMainlineSupplicant.isServiceAvailableMockable(mContext)
-                && MainlineSupplicantAidlManager.hasPcFeature(mContext);
+                && (MainlineSupplicantAidlManager.hasPcFeature(mContext)
+                || configWifiAwareUseSupplicant);
+        if (useSupplicant && mWifiNativeNanIface != null
+                && mWifiNativeNanIface.name!= null
+                && !mWifiNativeNanIface.name.contains("-")) {
+            mWifiNativeNanIface.name = getSupplicantNanIfaceName(mWifiNativeNanIface.name);
+        }
         if (useSupplicant) {
+            String parentIfaceName = null;
+            int hyphenIndex = mWifiNativeNanIface.name.lastIndexOf('-');
+            if (hyphenIndex != -1) {
+                parentIfaceName = mWifiNativeNanIface.name.substring(hyphenIndex + 1);
+            }
+            if (parentIfaceName != null
+                    && !mWifiNative.isStaIfaceSetupInSupplicant(parentIfaceName)) {
+                Log.i(TAG, "Parent interface " + parentIfaceName + " not ready in supplicant. "
+                        + "Deferring Aware initialization.");
+                mPendingParentIface = parentIfaceName;
+                mWifiNative.registerSupplicantIfaceListener(mSupplicantIfaceListener);
+
+                // Deactivate the listener to prevent triggering awareIsDown()
+                if (mInterfaceDestroyedListener != null) {
+                    mInterfaceDestroyedListener.active = false;
+                    mInterfaceDestroyedListener = null;
+                }
+                mHalDeviceManager.removeIface(mVendorHalNanIface);
+                if (mWifiNativeNanIface != null) {
+                    final int nanIfaceId = mWifiNativeNanIface.id;
+                    // Clean the reference first to avoid re-entry loops during teardown
+                    mWifiNativeNanIface = null;
+                    mWifiNative.teardownNanIface(nanIfaceId);
+                }
+                mVendorHalNanIface = null;
+                return;
+            }
+            clearPendingParentIfaceAndListener();
             mMainlineSupplicant.registerDeathHandler(mSupplicantDeathHandler);
             if (!mMainlineSupplicant.isInitializationComplete()) {
                 if (!mMainlineSupplicant.startDaemon()) {
@@ -193,7 +267,17 @@ public class WifiAwareNativeManager {
             return;
         }
         mReferenceCount = 1;
+        if (mWifiMetrics != null) {
+            mWifiMetrics.updateWifiRole(WifiMetrics.WIFI_ROLE_AWARE_ENABLED, true);
+            mWifiMetrics.cacheWifiPowerStats(
+                    WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_AWARE_ON);
+        }
         mVendorHalNanIface.enableVerboseLogging(mVerboseLoggingEnabled);
+    }
+
+    private void clearPendingParentIfaceAndListener() {
+        mPendingParentIface = null;
+        mWifiNative.unregisterSupplicantIfaceListener(mSupplicantIfaceListener);
     }
 
     /**
@@ -217,6 +301,9 @@ public class WifiAwareNativeManager {
         if (mReferenceCount != 0) {
             return;
         }
+        // Clear mPendingParentIface and unregister mSupplicantIfaceListener, as the Aware has been
+        // released.
+        clearPendingParentIfaceAndListener();
         // Remove the NAN interface from the supplicant first before vendor HAL clean the interface
         // name.
         if (mSupplicantNanIface != null) {
@@ -234,6 +321,11 @@ public class WifiAwareNativeManager {
             mWifiNative.teardownNanIface(nanIfaceId);
         }
         mVendorHalNanIface = null;
+        if (mWifiMetrics != null) {
+            mWifiMetrics.reportWifiPowerStats(
+                    WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_AWARE_OFF);
+            mWifiMetrics.updateWifiRole(WifiMetrics.WIFI_ROLE_AWARE_ENABLED, false);
+        }
         mWifiAwareNativeCallback.resetChannelInfo();
     }
 
@@ -263,6 +355,16 @@ public class WifiAwareNativeManager {
             Log.d(TAG, "awareIsDown: mWifiNanIface=" + mVendorHalNanIface
                     + ", mReferenceCount =" + mReferenceCount);
         }
+        // Clear mPendingParentIface and unregister mSupplicantIfaceListener, as the Aware was down.
+        clearPendingParentIfaceAndListener();
+
+        if (mReferenceCount == 0) {
+            if (mVerboseLoggingEnabled) {
+                Log.d(TAG, "awareIsDown: mReferenceCount is 0, aware is not enabled, "
+                    + "no need to clean up");
+            }
+            return;
+        }
         // Remove the NAN interface from the supplicant first before vendor HAL clean the interface
         // name.
         if (mSupplicantNanIface != null) {
@@ -279,6 +381,11 @@ public class WifiAwareNativeManager {
         mMainlineSupplicant.unregisterDeathHandler(mSupplicantDeathHandler);
         mVendorHalNanIface = null;
         mReferenceCount = 0;
+        if (mWifiMetrics != null) {
+            mWifiMetrics.reportWifiPowerStats(
+                    WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_AWARE_OFF);
+            mWifiMetrics.updateWifiRole(WifiMetrics.WIFI_ROLE_AWARE_ENABLED, false);
+        }
         mWifiAwareStateManager.disableUsage(markAsAvailable);
     }
 
@@ -309,6 +416,16 @@ public class WifiAwareNativeManager {
                 awareIsDown(mWifiAwareStateManager.isD2dAllowedWhenStaDisabled());
             }
         }
+    }
+
+    private String getSupplicantNanIfaceName(String halIfaceName) {
+        if (halIfaceName.contains("-")) {
+            return halIfaceName;
+        }
+        // Extract index from halIfaceName (e.g. wlan0 -> 0)
+        String indexStr = halIfaceName.replaceAll("\\D+", "");
+        String nanIfaceName = "nan" + (indexStr.isEmpty() ? "0" : indexStr);
+        return nanIfaceName + "-" + halIfaceName;
     }
 
     /**

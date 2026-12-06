@@ -31,6 +31,7 @@ import android.net.MatchAllNetworkSpecifier;
 import android.net.NetworkAgentConfig;
 import android.net.NetworkCapabilities;
 import android.net.NetworkProvider;
+import android.net.wifi.IWifiScanResultInterceptor;
 import android.net.wifi.WifiContext;
 import android.net.wifi.WifiScanner;
 import android.net.wifi.WifiTwtSession;
@@ -67,6 +68,7 @@ import com.android.server.wifi.hotspot2.PasspointManager;
 import com.android.server.wifi.hotspot2.PasspointNetworkNominateHelper;
 import com.android.server.wifi.hotspot2.PasspointObjectFactory;
 import com.android.server.wifi.ml_connected_scorer.MlConnectedScorer;
+import com.android.server.wifi.ml_connected_scorer2.MlConnectedScorer2;
 import com.android.server.wifi.ml_connected_scorer.MlConnectedScorerHelper;
 import com.android.server.wifi.ml_connected_scorer.RandomForestModule;
 import com.android.server.wifi.ml_connected_scorer.WifiUsabilityClassifierFactory;
@@ -117,6 +119,7 @@ public class WifiInjector {
     private static final int MAX_RECENTLY_CONNECTED_NETWORK = 100;
 
     private final WifiDeviceStateChangeManager mWifiDeviceStateChangeManager;
+    private final WifiDevicePolicyChangeManager mWifiDevicePolicyChangeManager;
     private final PasspointNetworkNominateHelper mNominateHelper;
     private final AlarmManager mAlarmManager;
 
@@ -266,6 +269,7 @@ public class WifiInjector {
     private final WifiP2pConnection mWifiP2pConnection;
     private final WifiGlobals mWifiGlobals;
     private final SimRequiredNotifier mSimRequiredNotifier;
+    private final WrongPasswordNotifier mWrongPasswordNotifier;
     private final DefaultClientModeManager mDefaultClientModeManager;
     private final AdaptiveConnectivityEnabledSettingObserver
             mAdaptiveConnectivityEnabledSettingObserver;
@@ -281,6 +285,7 @@ public class WifiInjector {
     private final AfcLocationUtil mAfcLocationUtil;
     private final AfcClient mAfcClient;
     @NonNull private final WifiDialogManager mWifiDialogManager;
+    @NonNull private final FocusedDisplayRepository mFocusedDisplayRepository;
     @NonNull private final SsidTranslator mSsidTranslator;
     @NonNull private final ApplicationQosPolicyRequestHandler mApplicationQosPolicyRequestHandler;
     private final WifiRoamingModeManager mWifiRoamingModeManager;
@@ -295,12 +300,15 @@ public class WifiInjector {
     private RttServiceImpl mRttServiceImpl;
     private UsdRequestManager mUsdRequestManager;
     private final WifiPowerStatsManager mWifiPowerStatsManager;
+    private final DeviceMobilityDetectionNotifier mDeviceMobilityDetectionNotifier;
 
     public WifiInjector(WifiContext context) {
         if (context == null) {
             throw new IllegalStateException(
                     "WifiInjector should not be initialized with a null Context.");
         }
+        com.android.net.module.util.ModuleFlagProvider.setFlagProvider(
+                new com.android.server.wifi.util.WifiModuleFlagProvider());
 
         if (sWifiInjector != null) {
             throw new IllegalStateException(
@@ -354,6 +362,8 @@ public class WifiInjector {
         mWifiBackupRestore = new WifiBackupRestore(mWifiPermissionsUtil);
         mSoftApBackupRestore = new SoftApBackupRestore(mContext, mSettingsMigrationDataHolder);
         mWifiStateTracker = new WifiStateTracker(mBatteryStats);
+        mFocusedDisplayRepository = new FocusedDisplayRepository(
+                mContext.getSystemService(ActivityManager.class));
         mWifiDialogManager = new WifiDialogManager(mContext, mWifiThreadRunner, mFrameworkFacade,
                 this);
         mSsidTranslator = new SsidTranslator(mContext, mWifiHandler);
@@ -362,6 +372,15 @@ public class WifiInjector {
         mPasspointProvisionerHandlerThread.start();
         mDeviceConfigFacade = new DeviceConfigFacade(mContext, mWifiHandler, mWifiMetrics);
         mFeatureFlags = mDeviceConfigFacade.getFeatureFlags();
+        // TODO(b/410797147): Change to SdkLevel.isAtLeastD() once the D SDK is available.
+        if (SdkLevel.isAtLeastC()
+                && android.app.admin.flags.Flags.policyStreamliningSubscriptions()) {
+            mWifiDevicePolicyChangeManager =
+                    new WifiDevicePolicyChangeManager(
+                            mContext, mWifiThreadRunner, this);
+        } else {
+            mWifiDevicePolicyChangeManager = null;
+        }
         mAdaptiveConnectivityEnabledSettingObserver =
                 new AdaptiveConnectivityEnabledSettingObserver(mWifiHandler, mWifiMetrics,
                         mFrameworkFacade, mContext);
@@ -379,7 +398,6 @@ public class WifiInjector {
         mHostapdHal = new HostapdHal(mContext, mWifiHandler);
         Nl80211Proxy nl80211Proxy = new Nl80211Proxy(mWifiHandler, mWifiMetrics);
         boolean isWificondMigrationEnabled = Environment.isSdkAtLeastC()
-                && mFeatureFlags.wificondToNl80211Migration()
                 && mContext.getResources().getBoolean(R.bool.config_wificondMigrationEnabled);
         // Force enable the wificond migration if wificond is already disabled.
         if (!isWificondMigrationEnabled
@@ -439,7 +457,7 @@ public class WifiInjector {
         mPairingConfigManager = new PairingConfigManager(this);
         String l2KeySeed = Secure.getString(mContext.getContentResolver(), Secure.ANDROID_ID);
         mWifiScoreCard = new WifiScoreCard(mClock, l2KeySeed, mDeviceConfigFacade,
-                mContext, mWifiGlobals);
+                mContext, mWifiGlobals, mScoringParams);
         mWifiMetrics.setWifiScoreCard(mWifiScoreCard);
         mLruConnectionTracker = new LruConnectionTracker(MAX_RECENTLY_CONNECTED_NETWORK,
                 mContext);
@@ -554,12 +572,23 @@ public class WifiInjector {
                 mContext, mSettingsStore, mFrameworkFacade, mWifiPermissionsUtil, mWifiMetrics,
                 mExternalScoreUpdateObserverProxy, mDppManager, mWifiGlobals);
         mWifiMetrics.setActiveModeWarden(mActiveModeWarden);
+        mWifiBlocklistMonitor.setActiveModeWarden(mActiveModeWarden);
         mWifiHealthMonitor = new WifiHealthMonitor(mContext, this, mClock, mWifiConfigManager,
             mWifiScoreCard, mWifiHandler, mWifiNative, l2KeySeed, mDeviceConfigFacade,
             mActiveModeWarden);
+        if (SdkLevel.isAtLeastV() && Flags.passCopiedCallStateList()
+                && (mContext.getResources().getBoolean(R.bool.config_wifiVoipDetectionEnabled)
+                        || (Environment.isSdkAtLeastC()
+                                && mFeatureFlags.enableWifiVoipDetectionByDefault()))) {
+            mWifiVoipDetector = new WifiVoipDetector(mContext, mWifiHandler, this,
+                    mWifiCarrierInfoManager);
+        } else {
+            mWifiVoipDetector = null;
+        }
         mWifiDataStall = new WifiDataStall(mWifiMetrics, mContext,
                 mDeviceConfigFacade, wifiChannelUtilizationConnected, mClock, mWifiHandler,
-                mThroughputPredictor, mActiveModeWarden, mCmiMonitor, mWifiGlobals);
+                mThroughputPredictor, mActiveModeWarden, mCmiMonitor, mWifiGlobals,
+                new WifiDataStallHelper(mDeviceConfigFacade), mWifiVoipDetector, mFeatureFlags);
         mWifiMetrics.setWifiDataStall(mWifiDataStall);
         mNetworkPreEvaluationManager = new NetworkPreEvaluationManager(mClock, mWifiDataStall,
                 mWifiGlobals, mWifiHandler);
@@ -593,7 +622,7 @@ public class WifiInjector {
                 mWifiCarrierInfoManager, mCountryCode, mWifiDialogManager,
                 mWifiDeviceStateChangeManager, mWifiNative);
         mConnectedScorerHelper = new ConnectedScorerHelper(mScoringParams, mWifiGlobals,
-            mWifiConnectivityManager);
+            mWifiConnectivityManager, mActiveModeWarden);
         mMboOceController = new MboOceController(makeTelephonyManager(), mActiveModeWarden,
                 mWifiThreadRunner);
         mConnectionFailureNotifier = new ConnectionFailureNotifier(
@@ -654,12 +683,15 @@ public class WifiInjector {
         mApplicationQosPolicyRequestHandler = new ApplicationQosPolicyRequestHandler(
                 mActiveModeWarden, mWifiNative, mWifiHandlerThread, mContext);
         mWifiPowerStatsManager = new WifiPowerStatsManager(mNl80211Native, mActiveModeWarden);
+        mWifiMetrics.setWifiPowerStatsManager(mWifiPowerStatsManager);
 
         // Register the various network Nominators with the network selector.
         mWifiNetworkSelector.registerNetworkNominator(mSavedNetworkNominator);
         mWifiNetworkSelector.registerNetworkNominator(mNetworkSuggestionNominator);
 
         mSimRequiredNotifier = new SimRequiredNotifier(mContext, mFrameworkFacade,
+                mWifiNotificationManager);
+        mWrongPasswordNotifier = new WrongPasswordNotifier(mContext, mFrameworkFacade,
                 mWifiNotificationManager);
         mWifiPulledAtomLogger = new WifiPulledAtomLogger(
                 mContext.getSystemService(StatsManager.class), mWifiHandler,
@@ -680,13 +712,8 @@ public class WifiInjector {
                 WifiTwtSession.MAX_TWT_SESSIONS, 1);
         mBackupRestoreController =
                 new BackupRestoreController(mWifiSettingsBackupRestore, mClock);
-        if (SdkLevel.isAtLeastV() && Flags.passCopiedCallStateList()
-                && mContext.getResources().getBoolean(R.bool.config_wifiVoipDetectionEnabled)) {
-            mWifiVoipDetector = new WifiVoipDetector(mContext, mWifiHandler, this,
-                    mWifiCarrierInfoManager);
-        } else {
-            mWifiVoipDetector = null;
-        }
+        mDeviceMobilityDetectionNotifier = new DeviceMobilityDetectionNotifier(mContext,
+                mFrameworkFacade, mWifiNotificationManager);
         mHasActiveModem = makeTelephonyManager().getActiveModemCount() > 0;
 
     }
@@ -737,6 +764,7 @@ public class WifiInjector {
         mThroughputPredictor.enableVerboseLogging(verboseEnabled);
         mWifiDataStall.enableVerboseLogging(verboseEnabled);
         mNetworkPreEvaluationManager.enableVerboseLogging(verboseEnabled);
+        mWifiPowerStatsManager.enableVerboseLogging(verboseEnabled);
         mWifiConnectivityManager.enableVerboseLogging(verboseEnabled);
         mThroughputScorer.enableVerboseLogging(verboseEnabled);
         mWifiNetworkSelector.enableVerboseLogging(verboseEnabled);
@@ -888,6 +916,10 @@ public class WifiInjector {
         return mDppManager;
     }
 
+    public WrongPasswordNotifier getWrongPasswordNotifier() {
+        return mWrongPasswordNotifier;
+    }
+
     /**
      * Create a WifiShellCommand.
      *
@@ -937,6 +969,18 @@ public class WifiInjector {
         supplicantStateTracker.enableVerboseLogging(verboseLoggingEnabled);
         MlConnectedScorer mlConnectedScorer = new MlConnectedScorer(mWifiUsabilityClassifierFactory,
                 new MlConnectedScorerHelper(), mFeatureFlags);
+        MlConnectedScorer2 mlConnectedScorer2 = null;
+        if (mFeatureFlags.newMlScorer()) {
+            com.android.server.wifi.ml_connected_scorer2.MlConnectedScorerHelper helper =
+                    new com.android.server.wifi.ml_connected_scorer2.MlConnectedScorerHelper();
+            com.android.server.wifi.ml_connected_scorer2.RandomForestModule randomForestModule =
+                    new com.android.server.wifi.ml_connected_scorer2.RandomForestModule();
+            com.android.server.wifi.ml_connected_scorer2.WifiUsabilityClassifierFactory factory =
+                    new com.android.server.wifi.ml_connected_scorer2.WifiUsabilityClassifierFactory(
+                            mContext, randomForestModule);
+            mlConnectedScorer2 = new MlConnectedScorer2(factory,
+                    helper, mScoringParams, mWifiVoipDetector, mWifiGlobals);
+        }
         return new ClientModeImpl(mContext, mWifiMetrics, mClock,
                 mWifiScoreCard, mWifiStateTracker, mWifiPermissionsUtil, mWifiConfigManager,
                 mPasspointManager, mWifiMonitor, mWifiDiagnostics,
@@ -948,8 +992,7 @@ public class WifiInjector {
                 mUntrustedWifiNetworkFactory, mOemWifiNetworkFactory, mRestrictedWifiNetworkFactory,
                 mMultiInternetManager, mWifiLastResortWatchdog, mWakeupController,
                 mLockManager, mFrameworkFacade, mWifiHandlerThread.getLooper(),
-                mWifiNative, new WrongPasswordNotifier(mContext, mFrameworkFacade,
-                mWifiNotificationManager),
+                mWifiNative, mWrongPasswordNotifier,
                 mWifiTrafficPoller, mClock.getElapsedSinceBootMillis(),
                 mBatteryStats, supplicantStateTracker, mMboOceController, mWifiCarrierInfoManager,
                 mWifiPseudonymManager,
@@ -961,7 +1004,8 @@ public class WifiInjector {
                         mDeviceConfigFacade, mContext, mAdaptiveConnectivityEnabledSettingObserver,
                         ifaceName, mExternalScoreUpdateObserverProxy, mSettingsStore, mWifiGlobals,
                         mActiveModeWarden, mWifiConnectivityManager, mWifiConfigManager,
-                        mConnectedScorerHelper, mlConnectedScorer, mNetworkPreEvaluationManager),
+                        mConnectedScorerHelper, mlConnectedScorer, mlConnectedScorer2,
+                        mNetworkPreEvaluationManager),
                 mWifiP2pConnection, mWifiGlobals, ifaceName, clientModeManager,
                 mCmiMonitor, mBroadcastQueue, mWifiNetworkSelector, makeTelephonyManager(),
                 this, mSettingsConfigStore, verboseLoggingEnabled, mWifiNotificationManager,
@@ -1294,6 +1338,13 @@ public class WifiInjector {
         return mWifiDialogManager;
     }
 
+    /**
+     * Returns the FocusedDisplayRepository.
+     */
+    public FocusedDisplayRepository getFocusedDisplayRepository() {
+        return mFocusedDisplayRepository;
+    }
+
     @NonNull
     public SsidTranslator getSsidTranslator() {
         return mSsidTranslator;
@@ -1357,6 +1408,11 @@ public class WifiInjector {
     @NonNull
     public WifiDeviceStateChangeManager getWifiDeviceStateChangeManager() {
         return mWifiDeviceStateChangeManager;
+    }
+
+    @Nullable
+    public WifiDevicePolicyChangeManager getWifiDevicePolicyChangeManager() {
+        return mWifiDevicePolicyChangeManager;
     }
 
     @NonNull
@@ -1440,5 +1496,19 @@ public class WifiInjector {
 
     public WifiPowerStatsManager getWifiPowerStatsManager() {
         return mWifiPowerStatsManager;
+    }
+
+    public DeviceMobilityDetectionNotifier getDeviceMobilityDetectionNotifier() {
+        return mDeviceMobilityDetectionNotifier;
+    }
+
+    private IWifiScanResultInterceptor mScanResultInterceptor;
+
+    public IWifiScanResultInterceptor getScanResultInterceptor() {
+        return mScanResultInterceptor;
+    }
+
+    public void setScanResultInterceptor(IWifiScanResultInterceptor interceptor) {
+        mScanResultInterceptor = interceptor;
     }
 }

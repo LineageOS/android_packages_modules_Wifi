@@ -19,6 +19,7 @@ package com.android.server.wifi.util;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.net.MacAddress;
@@ -2228,6 +2229,34 @@ public class InformationElementUtilTest extends WifiBaseTest {
         assertTrue(heOperation.isBssColorEnabled());
     }
 
+    @Test
+    public void testHeOperationMalformedVhtInfoNoStateLeak() throws Exception {
+        // Parse a valid HE operation IE first (6 bytes, VHT info absent)
+        InformationElement ie1 = new InformationElement();
+        ie1.id = InformationElement.EID_EXTENSION_PRESENT;
+        ie1.idExt = InformationElement.EID_EXT_HE_OPERATION;
+        ie1.bytes = new byte[]{(byte) 0x08, (byte) 0x00, (byte) 0x00,
+                (byte) 0x00, (byte) 0x00, (byte) 0x00};
+
+        HeOperation heOperation = new HeOperation();
+        heOperation.from(ie1);
+        assertTrue(heOperation.isPresent());
+        assertFalse(heOperation.isVhtInfoPresent());
+        assertNull(heOperation.getVhtInfoElement());
+
+        // Parse a malformed HE operation IE (6 bytes, VHT info present flag set to 1)
+        InformationElement ie2 = new InformationElement();
+        ie2.id = InformationElement.EID_EXTENSION_PRESENT;
+        ie2.idExt = InformationElement.EID_EXT_HE_OPERATION;
+        ie2.bytes = new byte[]{(byte) 0x08, (byte) 0x40, (byte) 0x00,
+                (byte) 0x00, (byte) 0x00, (byte) 0x00};
+
+        heOperation.from(ie2);
+        assertFalse(heOperation.isPresent());
+        assertFalse(heOperation.isVhtInfoPresent());
+        assertNull(heOperation.getVhtInfoElement());
+    }
+
     /**
      * Verify that the expected max number of spatial stream is parsed correctly from
      * HT capabilities IE
@@ -2820,7 +2849,7 @@ public class InformationElementUtilTest extends WifiBaseTest {
     @Test
     public void getCountryCodeWithCountryIE() throws Exception {
         InformationElement ie = new InformationElement();
-        ie.id = InformationElement.EID_EXTENSION_PRESENT;
+        ie.id = InformationElement.EID_COUNTRY;
         /** Country IE format (size unit: byte)
          *
          * |ElementID | Length | country string | triplet | padding
@@ -2830,6 +2859,40 @@ public class InformationElementUtilTest extends WifiBaseTest {
         InformationElementUtil.Country country = new InformationElementUtil.Country();
         country.from(ie);
         assertEquals("US", country.getCountryCode());
+    }
+
+    /**
+     * Test Country.from() with operating environment values 0x01-0x06.
+     */
+    @Test
+    public void getCountryCodeWithCountryIeOperatingEnvironmentValues() throws Exception {
+        InformationElement ie = new InformationElement();
+        ie.id = InformationElement.EID_COUNTRY;
+        // Test values 0x01 to 0x06
+        for (byte i = 1; i <= 6; i++) {
+            ie.bytes = new byte[]{(byte) 'u', (byte) 's', i};
+            InformationElementUtil.Country country = new InformationElementUtil.Country();
+            country.from(ie);
+            assertTrue("Value " + i + " should be valid", country.isValid());
+            assertEquals("US", country.getCountryCode());
+        }
+    }
+
+    /**
+     * Test Country.from() with invalid operating environment values.
+     */
+    @Test
+    public void getCountryCodeWithCountryIeInvalidOperatingEnvironmentValues() throws Exception {
+        InformationElement ie = new InformationElement();
+        ie.id = InformationElement.EID_COUNTRY;
+
+        byte[] invalidValues = {0x00, 0x07, (byte) 'A', (byte) 'B'};
+        for (byte i : invalidValues) {
+            ie.bytes = new byte[]{(byte) 'u', (byte) 's', i};
+            InformationElementUtil.Country country = new InformationElementUtil.Country();
+            country.from(ie);
+            assertFalse("Value " + i + " should be invalid", country.isValid());
+        }
     }
     // TODO: SAE, OWN, SUITE_B
 

@@ -27,6 +27,8 @@ import android.util.ArraySet;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.wifi.flags.FeatureFlags;
 
+import java.io.FileDescriptor;
+import java.io.PrintWriter;
 import java.util.Collections;
 import java.util.Optional;
 import java.util.Set;
@@ -37,6 +39,7 @@ import java.util.function.Consumer;
  * This class allows getting all configurable flags from DeviceConfig.
  */
 public class DeviceConfigFacade {
+    public static final String DUMP_ARG = "DeviceConfigFacade";
     private final Context mContext;
     private final WifiMetrics mWifiMetrics;
 
@@ -52,12 +55,22 @@ public class DeviceConfigFacade {
     public static final int DEFAULT_DATA_STALL_DURATION_MS = 1500;
     // Default threshold of Tx throughput below which to trigger a data stall measured in Kbps
     public static final int DEFAULT_DATA_STALL_TX_TPUT_THR_KBPS = 2000;
+    /**
+     * Default threshold of Tx throughput below which to trigger a data stall during VoIP measured
+     * in Kbps.
+     */
+    public static final int DEFAULT_DATA_STALL_TX_TPUT_THR_VOIP_KBPS = 18000;
     // Default threshold of Rx throughput below which to trigger a data stall measured in Kbps
     public static final int DEFAULT_DATA_STALL_RX_TPUT_THR_KBPS = 2000;
-    // Default threshold of Tx packet error rate above which to trigger a data stall in percentage
-    public static final int DEFAULT_DATA_STALL_TX_PER_THR = 90;
-    // Default threshold of CCA level above which to trigger a data stall
-    public static final int DEFAULT_DATA_STALL_CCA_LEVEL_THR = CHANNEL_UTILIZATION_SCALE;
+    /**
+     * Default threshold of Rx throughput below which to trigger a data stall during VoIP measured
+     * in Kbps.
+     */
+    public static final int DEFAULT_DATA_STALL_RX_TPUT_THR_VOIP_KBPS = 18000;
+    // Default threshold of Tx frame retry rate above which to trigger a data stall in percentage
+    public static final int DEFAULT_DATA_STALL_TX_FRR_THR = 90;
+    // Default threshold of channel utilization percentage above which to trigger a data stall
+    public static final int DEFAULT_DATA_STALL_CHANNEL_UTILIZATION_THR = 100;
     // Default low threshold of L2 sufficient Tx throughput in Kbps
     public static final int DEFAULT_TX_TPUT_SUFFICIENT_THR_LOW_KBPS = 2000;
     // Default high threshold of L2 sufficient Tx throughput in Kbps
@@ -152,9 +165,11 @@ public class DeviceConfigFacade {
     private int mAbnormalConnectionDurationMs;
     private int mDataStallDurationMs;
     private int mDataStallTxTputThrKbps;
+    private int mDataStallTxTputThrVoipKbps;
     private int mDataStallRxTputThrKbps;
-    private int mDataStallTxPerThr;
-    private int mDataStallCcaLevelThr;
+    private int mDataStallRxTputThrVoipKbps;
+    private int mDataStallTxFrrThr;
+    private int mChannelUtilizationThr;
     private int mTxTputSufficientLowThrKbps;
     private int mTxTputSufficientHighThrKbps;
     private int mRxTputSufficientLowThrKbps;
@@ -244,15 +259,17 @@ public class DeviceConfigFacade {
                 "data_stall_tx_tput_thr_kbps", DEFAULT_DATA_STALL_TX_TPUT_THR_KBPS);
         mDataStallRxTputThrKbps = DeviceConfig.getInt(NAMESPACE,
                 "data_stall_rx_tput_thr_kbps", DEFAULT_DATA_STALL_RX_TPUT_THR_KBPS);
-        mDataStallTxPerThr = DeviceConfig.getInt(NAMESPACE,
-                "data_stall_tx_per_thr", DEFAULT_DATA_STALL_TX_PER_THR);
-        mDataStallCcaLevelThr = DeviceConfig.getInt(NAMESPACE,
-                "data_stall_cca_level_thr", DEFAULT_DATA_STALL_CCA_LEVEL_THR);
+        mDataStallTxTputThrVoipKbps = DeviceConfig.getInt(NAMESPACE,
+                "data_stall_tx_tput_thr_voip_kbps", DEFAULT_DATA_STALL_TX_TPUT_THR_VOIP_KBPS);
+        mDataStallRxTputThrVoipKbps = DeviceConfig.getInt(NAMESPACE,
+                "data_stall_rx_tput_thr_voip_kbps", DEFAULT_DATA_STALL_RX_TPUT_THR_VOIP_KBPS);
+        mDataStallTxFrrThr = DeviceConfig.getInt(NAMESPACE,
+                "data_stall_tx_frr_thr", DEFAULT_DATA_STALL_TX_FRR_THR);
+        mChannelUtilizationThr = DeviceConfig.getInt(NAMESPACE,
+                "data_stall_channel_utilization_thr", DEFAULT_DATA_STALL_CHANNEL_UTILIZATION_THR);
         mWifiMetrics.setDataStallDurationMs(mDataStallDurationMs);
         mWifiMetrics.setDataStallTxTputThrKbps(mDataStallTxTputThrKbps);
         mWifiMetrics.setDataStallRxTputThrKbps(mDataStallRxTputThrKbps);
-        mWifiMetrics.setDataStallTxPerThr(mDataStallTxPerThr);
-        mWifiMetrics.setDataStallCcaLevelThr(mDataStallCcaLevelThr);
 
         mTxTputSufficientLowThrKbps = DeviceConfig.getInt(NAMESPACE,
                 "tput_sufficient_low_thr_kbps", DEFAULT_TX_TPUT_SUFFICIENT_THR_LOW_KBPS);
@@ -472,6 +489,13 @@ public class DeviceConfigFacade {
     }
 
     /**
+     * Gets the threshold of Tx throughput below which to trigger a data stall for VoIP.
+     */
+    public int getDataStallTxTputThrVoipKbps() {
+        return mDataStallTxTputThrVoipKbps;
+    }
+
+    /**
      * Gets the threshold of Rx throughput below which to trigger a data stall.
      */
     public int getDataStallRxTputThrKbps() {
@@ -479,17 +503,24 @@ public class DeviceConfigFacade {
     }
 
     /**
-     * Gets the threshold of Tx packet error rate above which to trigger a data stall.
+     * Gets the threshold of Rx throughput below which to trigger a data stall for VoIP.
      */
-    public int getDataStallTxPerThr() {
-        return mDataStallTxPerThr;
+    public int getDataStallRxTputThrVoipKbps() {
+        return mDataStallRxTputThrVoipKbps;
     }
 
     /**
-     * Gets the threshold of CCA level above which to trigger a data stall.
+     * Gets the threshold of Tx frame retry rate above which to trigger a data stall.
      */
-    public int getDataStallCcaLevelThr() {
-        return mDataStallCcaLevelThr;
+    public int getDataStallTxFrrThr() {
+        return mDataStallTxFrrThr;
+    }
+
+    /**
+     * Gets the threshold of channel utilization percentage above which to trigger a data stall.
+     */
+    public int getChannelUtilizationThr() {
+        return mChannelUtilizationThr;
     }
 
     /**
@@ -918,7 +949,107 @@ public class DeviceConfigFacade {
         return mDisabledAutoBugreports;
     }
 
+    /**
+     * Suppress APM Wi-Fi notification on watches paired in restricted mode.
+     */
+    public boolean suppressApmWifiNotificationOnRestrictedWatches() {
+        return mFeatureFlags.suppressApmWifiNotificationOnRestrictedWatches();
+    }
+
     public FeatureFlags getFeatureFlags() {
         return mFeatureFlags;
+    }
+
+    /**
+     * Dump output for debugging.
+     */
+    public void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
+        pw.println("Dump of DeviceConfigFacade");
+        pw.println("mIsAbnormalConnectionBugreportEnabled = "
+                + mIsAbnormalConnectionBugreportEnabled);
+        pw.println("mAbnormalConnectionDurationMs = " + mAbnormalConnectionDurationMs);
+        pw.println("mDataStallDurationMs = " + mDataStallDurationMs);
+        pw.println("mDataStallTxTputThrKbps = " + mDataStallTxTputThrKbps);
+        pw.println("mDataStallTxTputThrVoipKbps = " + mDataStallTxTputThrVoipKbps);
+        pw.println("mDataStallRxTputThrKbps = " + mDataStallRxTputThrKbps);
+        pw.println("mDataStallRxTputThrVoipKbps = " + mDataStallRxTputThrVoipKbps);
+        pw.println("mDataStallTxFrrThr = " + mDataStallTxFrrThr);
+        pw.println("mChannelUtilizationThr = " + mChannelUtilizationThr);
+        pw.println("mTxTputSufficientLowThrKbps = " + mTxTputSufficientLowThrKbps);
+        pw.println("mTxTputSufficientHighThrKbps = " + mTxTputSufficientHighThrKbps);
+        pw.println("mRxTputSufficientLowThrKbps = " + mRxTputSufficientLowThrKbps);
+        pw.println("mRxTputSufficientHighThrKbps = " + mRxTputSufficientHighThrKbps);
+        pw.println("mTputSufficientRatioThrNum = " + mTputSufficientRatioThrNum);
+        pw.println("mTputSufficientRatioThrDen = " + mTputSufficientRatioThrDen);
+        pw.println("mTxPktPerSecondThr = " + mTxPktPerSecondThr);
+        pw.println("mRxPktPerSecondThr = " + mRxPktPerSecondThr);
+        pw.println("mConnectionFailureHighThrPercent = " + mConnectionFailureHighThrPercent);
+        pw.println("mConnectionFailureCountMin = " + mConnectionFailureCountMin);
+        pw.println("mConnectionFailureDisconnectionHighThrPercent = "
+                + mConnectionFailureDisconnectionHighThrPercent);
+        pw.println("mConnectionFailureDisconnectionCountMin = "
+                + mConnectionFailureDisconnectionCountMin);
+        pw.println("mAssocRejectionHighThrPercent = " + mAssocRejectionHighThrPercent);
+        pw.println("mAssocRejectionCountMin = " + mAssocRejectionCountMin);
+        pw.println("mAssocTimeoutHighThrPercent = " + mAssocTimeoutHighThrPercent);
+        pw.println("mAssocTimeoutCountMin = " + mAssocTimeoutCountMin);
+        pw.println("mAuthFailureHighThrPercent = " + mAuthFailureHighThrPercent);
+        pw.println("mAuthFailureCountMin = " + mAuthFailureCountMin);
+        pw.println("mShortConnectionNonlocalHighThrPercent = "
+                + mShortConnectionNonlocalHighThrPercent);
+        pw.println("mShortConnectionNonlocalCountMin = " + mShortConnectionNonlocalCountMin);
+        pw.println("mDisconnectionNonlocalHighThrPercent = "
+                + mDisconnectionNonlocalHighThrPercent);
+        pw.println("mDisconnectionNonlocalCountMin = " + mDisconnectionNonlocalCountMin);
+        pw.println("mHealthMonitorRatioThrNumerator = " + mHealthMonitorRatioThrNumerator);
+        pw.println("mHealthMonitorMinRssiThrDbm = " + mHealthMonitorMinRssiThrDbm);
+        pw.println("mRandomizationFlakySsidHotlist = " + mRandomizationFlakySsidHotlist);
+        pw.println("mNonPersistentMacRandomizationSsidAllowlist = "
+                + mNonPersistentMacRandomizationSsidAllowlist);
+        pw.println("mNonPersistentMacRandomizationSsidBlocklist = "
+                + mNonPersistentMacRandomizationSsidBlocklist);
+        pw.println("mIsAbnormalConnectionFailureBugreportEnabled = "
+                + mIsAbnormalConnectionFailureBugreportEnabled);
+        pw.println("mIsAbnormalDisconnectionBugreportEnabled = "
+                + mIsAbnormalDisconnectionBugreportEnabled);
+        pw.println("mHealthMonitorMinNumConnectionAttempt = "
+                + mHealthMonitorMinNumConnectionAttempt);
+        pw.println("mBugReportMinWindowMs = " + mBugReportMinWindowMs);
+        pw.println("mBugReportThresholdExtraRatio = " + mBugReportThresholdExtraRatio);
+        pw.println("mWifiBatterySaverEnabled = " + mWifiBatterySaverEnabled);
+        pw.println("mIsOverlappingConnectionBugreportEnabled = "
+                + mIsOverlappingConnectionBugreportEnabled);
+        pw.println("mOverlappingConnectionDurationThresholdMs = "
+                + mOverlappingConnectionDurationThresholdMs);
+        pw.println("mTxLinkSpeedLowThresholdMbps = " + mTxLinkSpeedLowThresholdMbps);
+        pw.println("mRxLinkSpeedLowThresholdMbps = " + mRxLinkSpeedLowThresholdMbps);
+        pw.println("mHealthMonitorShortConnectionDurationThrMs = "
+                + mHealthMonitorShortConnectionDurationThrMs);
+        pw.println("mAbnormalDisconnectionReasonCodeMask = "
+                + mAbnormalDisconnectionReasonCodeMask);
+        pw.println("mHealthMonitorRssiPollValidTimeMs = " + mHealthMonitorRssiPollValidTimeMs);
+        pw.println("mNonstationaryScanRssiValidTimeMs = " + mNonstationaryScanRssiValidTimeMs);
+        pw.println("mStationaryScanRssiValidTimeMs = " + mStationaryScanRssiValidTimeMs);
+        pw.println("mHealthMonitorFwAlertValidTimeMs = " + mHealthMonitorFwAlertValidTimeMs);
+        pw.println("mMinConfirmationDurationSendLowScoreMs = "
+                + mMinConfirmationDurationSendLowScoreMs);
+        pw.println("mRssiThresholdNotSendLowScoreToCsDbm = "
+                + mRssiThresholdNotSendLowScoreToCsDbm);
+        pw.println("mTrafficStatsThresholdMaxKbyte = " + mTrafficStatsThresholdMaxKbyte);
+        pw.println("mBandwidthEstimatorLargeTimeConstantSec = "
+                + mBandwidthEstimatorLargeTimeConstantSec);
+        pw.println("mInterfaceFailureBugreportEnabled = " + mInterfaceFailureBugreportEnabled);
+        pw.println("mP2pFailureBugreportEnabled = " + mP2pFailureBugreportEnabled);
+        pw.println("mApmEnhancementEnabled = " + mApmEnhancementEnabled);
+        pw.println("mHighPerfLockDeprecated = " + mHighPerfLockDeprecated);
+        pw.println("mOobPseudonymEnabled = "
+                + (mOobPseudonymEnabled.isPresent() ? mOobPseudonymEnabled.get() : "empty"));
+        pw.println("mApplicationQosPolicyApiEnabled = " + mApplicationQosPolicyApiEnabled);
+        pw.println("mAdjustPollRssiIntervalEnabled = " + mAdjustPollRssiIntervalEnabled);
+        pw.println("mSoftwarePnoEnabled = " + mSoftwarePnoEnabled);
+        pw.println("mIncludePasspointSsidsInPnoScans = " + mIncludePasspointSsidsInPnoScans);
+        pw.println("mHandleRssiOrganicKernelFailuresEnabled = "
+                + mHandleRssiOrganicKernelFailuresEnabled);
+        pw.println("mDisabledAutoBugreports = " + mDisabledAutoBugreports);
     }
 }

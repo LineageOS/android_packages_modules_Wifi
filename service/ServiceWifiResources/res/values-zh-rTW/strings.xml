@@ -174,7 +174,7 @@
     <string name="wifi_tofu_invalid_cert_chain_title" msgid="332710627417595752">"無法連線至「<xliff:g id="VALUE">%1$s</xliff:g>」"</string>
     <string name="wifi_tofu_invalid_cert_chain_message" msgid="7047987920029432392">"伺服器憑證鏈結無效。"</string>
     <string name="wifi_tofu_invalid_cert_chain_ok_text" msgid="9098567577510279854">"確定"</string>
-    <string name="wifi_tofu_dialog2_title" msgid="1053868315289884596">"安全性憑證"</string>
+    <string name="wifi_tofu_dialog2_title" msgid="1053868315289884596">"安全憑證"</string>
     <string name="wifi_tofu_dialog2_message" msgid="7838488246818419952">"請先確認這是信任的網路，且下方資訊正確無誤，再繼續進行。"</string>
     <string name="wifi_tofu_dialog2_negative_button" msgid="4366875989711122647">"取消"</string>
     <string name="wifi_tofu_dialog2_positive_button" msgid="2560667815737369161">"信任"</string>
@@ -225,4 +225,13 @@
     <string name="wifi_disconnect_dialog_new_connection_title" msgid="6276398076311281426">"要連線至其他 Wi-Fi 網路嗎？"</string>
     <string name="wifi_disconnect_dialog_new_connection_message" msgid="2830348590173029295">"連線至「<xliff:g id="SSID">%2$s</xliff:g>」會中斷「<xliff:g id="APP_NAME">%1$s</xliff:g>」的連線"</string>
     <string name="wifi_disconnect_dialog_new_connection_positive_button" msgid="4891994857934666730">"連線"</string>
+    <string name="wifi_aware_pairing_title" msgid="1319446142024904125">"Wi‑Fi Aware 配對"</string>
+    <string name="wifi_aware_display_pin_instructions" msgid="5993129207680868777">"在另一部裝置上輸入這個 PIN 碼即可連線。"</string>
+    <string name="wifi_aware_keypad_pin_instructions" msgid="7644248389919523424">"輸入另一部裝置顯示的 PIN 碼。"</string>
+    <string name="wifi_aware_keypad_pin_instructions_peer" msgid="5371678920085347289">"輸入「<xliff:g id="DEVICE_NAME">%1$s</xliff:g>」顯示的 PIN 碼。"</string>
+    <string name="wifi_aware_display_pin_instructions_peer" msgid="2402345998522648854">"在「<xliff:g id="DEVICE_NAME">%1$s</xliff:g>」上輸入這個 PIN 碼即可連線。"</string>
+    <string name="wifi_aware_pin_input_content_description" msgid="3162090286362911825">"輸入 6 位數 PIN 碼"</string>
+    <string name="wifi_aware_keypad_passphrase_instructions" msgid="3504670113095474512">"輸入另一部裝置顯示的通關密語。"</string>
+    <string name="wifi_aware_keypad_passphrase_instructions_peer" msgid="967188854786678721">"輸入「<xliff:g id="DEVICE_NAME">%1$s</xliff:g>」顯示的通關密語。"</string>
+    <string name="wifi_aware_passphrase_input_hint" msgid="1331240346188459435">"輸入通關密語"</string>
 </resources>

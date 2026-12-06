@@ -415,6 +415,9 @@ public class XmlUtil {
         public static final String XML_TAG_CREATOR_USER_ID = "CreatorUserId";
         public static final String XML_TAG_ALLOWED_AUTO_JOIN_IN_ADVANCED_PROTECTION =
                 "AllowedAutoJoinInAdvancedProtection";
+        public static final String XML_TAG_IS_MANAGED = "IsManaged";
+        public static final String XML_TAG_MANAGED_UID = "ManagedUid";
+        public static final String XML_TAG_IS_LOCKED_DOWN = "IsLockedDown";
 
         /**
          * Write Wep Keys to the XML stream.
@@ -733,6 +736,11 @@ public class XmlUtil {
                                 ? configuration.getStoredCreatorUserId() :
                                 ActivityManager.getCurrentUser());
             }
+            if (Flags.managedWifiForMum()) {
+                XmlUtil.writeNextValue(out, XML_TAG_IS_MANAGED, configuration.isManaged());
+                XmlUtil.writeNextValue(out, XML_TAG_MANAGED_UID, configuration.managedUid);
+                XmlUtil.writeNextValue(out, XML_TAG_IS_LOCKED_DOWN, configuration.isLockedDown());
+            }
         }
 
         private static List<String> covertMacAddressListToStringList(List<MacAddress> macList) {
@@ -911,6 +919,7 @@ public class XmlUtil {
             boolean sendDhcpHostnameExists = false;
             boolean isCreatorUserIdExists = false;
             boolean allowedAutoJoinInAdvancedProtectionExists = false;
+            boolean isManagedExists = false;
             byte[] dppConnector = null;
             byte[] dppCSign = null;
             byte[] dppNetAccessKey = null;
@@ -1139,6 +1148,22 @@ public class XmlUtil {
                                         (boolean) value);
                             }
                             break;
+                        case XML_TAG_IS_MANAGED:
+                            if (Flags.managedWifiForMum()) {
+                                configuration.setManaged((boolean) value);
+                            }
+                            isManagedExists = true;
+                            break;
+                        case XML_TAG_MANAGED_UID:
+                            if (Flags.managedWifiForMum()) {
+                                configuration.managedUid = (int) value;
+                            }
+                            break;
+                        case XML_TAG_IS_LOCKED_DOWN:
+                            if (Flags.managedWifiForMum()) {
+                                configuration.setLockedDown((boolean) value);
+                            }
+                            break;
                         default:
                             Log.w(TAG, "Ignoring unknown value name found: " + valueName[0]);
                             break;
@@ -1246,6 +1271,21 @@ public class XmlUtil {
                                 break;
                             }
                         }
+                    }
+                }
+            }
+            if (Flags.managedWifiForMum()) {
+                if (!isManagedExists) {
+                    boolean isManaged = false;
+                    if (wifiPermissionsUtil != null) {
+                        isManaged = wifiPermissionsUtil.isDeviceOwner(
+                                configuration.creatorUid, configuration.creatorName)
+                                || wifiPermissionsUtil.isProfileOwner(
+                                configuration.creatorUid, configuration.creatorName);
+                    }
+                    configuration.setManaged(isManaged);
+                    if (isManaged) {
+                        configuration.managedUid = configuration.creatorUid;
                     }
                 }
             }

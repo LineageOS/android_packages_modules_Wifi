@@ -51,12 +51,20 @@ public class WifiPowerStatsManager {
 
     private final Nl80211Native mNl80211Native;
     private final ActiveModeWarden mActiveModeWarden;
+    private boolean mVerboseLoggingEnabled = false;
+
+    /**
+     * Enables or disables verbose logging for the WifiPowerStatsManager.
+     *
+     * @param verbose Whether to enable verbose logging.
+     */
+    public void enableVerboseLogging(boolean verbose) {
+        mVerboseLoggingEnabled = verbose;
+    }
 
     // Cache to store the most recent legacy statistics
     private volatile WifiLinkLayerStats mLatestLinkLayerStats;
 
-    private static final int STATS_SOURCE_LEGACY = 0;
-    private static final int STATS_SOURCE_NEW_POWER_STATS = 1;
 
     private static final class PwrStatAttribute {
         /* Reserved for INVALID = 0; */
@@ -69,6 +77,8 @@ public class WifiPowerStatsManager {
     }
 
     private static final int TLV_HEADER_SIZE = 4;
+    private static final int POWER_STATS_MAX_NUM_RX_LISTENING_LEVELS = 16;
+    private static final int POWER_STATS_MAX_NUM_SLEEP_LEVELS = 4;
 
     /**
      * Constructs a new WifiPowerStatsManager.
@@ -126,18 +136,24 @@ public class WifiPowerStatsManager {
             return null;
         }
 
-        if (!isPowerStatsApiSupported()) {
-            Log.e(TAG, "Power stats API is not enabled, returning empty stats.");
-            return WifiChipStats.makeWifiChipStats(0, new WifiChipStats.CoreRadioStats[0],
-                    new WifiChipStats.TxRateStats[0], new WifiChipStats.RxRateStats[0],
-                    new WifiChipStats.ChipPowerState(0, 0, new int[0]));
-        }
-        Log.i(TAG, "Executing getWlanPwrStats() via Nl80211poxy for iface: " + interfaceName);
-
         if (mNl80211Native == null) {
             Log.e(TAG, "Nl80211Native dependency is null. Cannot proceed.");
             return null;
         }
+
+        WifiChipStats.SupportStatus chipSupportStatus =
+                mNl80211Native.isGetChipStatsSupported(interfaceName);
+        if (!isPowerStatsApiSupported()
+                || chipSupportStatus != WifiChipStats.SupportStatus.SUPPORTED) {
+            Log.e(TAG, "Power stats API is not enabled or chip stats not supported, "
+                    + "returning empty stats.");
+            return WifiChipStats.makeWifiChipStats(
+                    WifiChipStats.STATS_SOURCE_NEW_POWER_STATS,
+                    0, new WifiChipStats.CoreRadioStats[0],
+                    new WifiChipStats.TxRateStats[0], new WifiChipStats.RxRateStats[0],
+                    new WifiChipStats.ChipPowerState(0, 0, new int[0]));
+        }
+        Log.i(TAG, "Executing getWlanPwrStats() via Nl80211poxy for iface: " + interfaceName);
 
         ByteBuffer rawDataBuffer = mNl80211Native.getWifiChipStats(interfaceName);
 
@@ -153,7 +169,6 @@ public class WifiPowerStatsManager {
             return null;
         }
 
-        addToHistory(stats.toString());
         Log.i(TAG, "Successfully retrieved power stats: " + stats);
 
         return stats;
@@ -189,10 +204,18 @@ public class WifiPowerStatsManager {
 
     private WifiChipStats transformBufferToStats(ByteBuffer rawDataBuffer) {
         try {
-            Log.i(TAG, "Parsing Vendor Data (Length: " + rawDataBuffer.limit() + " bytes):");
-
             rawDataBuffer.order(java.nio.ByteOrder.LITTLE_ENDIAN);
             rawDataBuffer.rewind();
+            if (mVerboseLoggingEnabled) {
+                Log.d(TAG, "Parsing Vendor Data (Length: " + rawDataBuffer.limit() + " bytes).");
+                Log.d(TAG, "transformBufferToStats: limit=" + rawDataBuffer.limit());
+                byte[] bytesForDump = new byte[rawDataBuffer.limit()];
+                rawDataBuffer.mark();
+                rawDataBuffer.get(bytesForDump);
+                rawDataBuffer.reset();
+                Log.d(TAG, "Raw Data Buffer: "
+                        + android.net.wifi.util.HexEncoding.encodeToString(bytesForDump));
+            }
 
             int numWifiCore = 0;
 
@@ -205,6 +228,10 @@ public class WifiPowerStatsManager {
 
                 int length = rawDataBuffer.getShort() & 0xFFFF;
                 int attributeType = rawDataBuffer.getShort() & 0xFFFF;
+
+                if (mVerboseLoggingEnabled) {
+                    Log.d(TAG, "Found Attribute type=" + attributeType + ", length=" + length);
+                }
 
                 int valueLength = length - TLV_HEADER_SIZE;
 
@@ -243,8 +270,7 @@ public class WifiPowerStatsManager {
                 }
             }
 
-            if (numWifiCore <= 0 || radioInfoBuffer == null || txRateInfoBuffer == null
-                    || rxRateInfoBuffer == null || chipPowerStatsBuffer == null) {
+            if (numWifiCore <= 0 || radioInfoBuffer == null) {
                 Log.e(TAG, "Missing essential power stats attributes.");
                 return null;
             }
@@ -292,6 +318,7 @@ public class WifiPowerStatsManager {
         }
 
         return WifiChipStats.makeWifiChipStats(
+                WifiChipStats.STATS_SOURCE_NEW_POWER_STATS,
                 numWifiCore, coreStatsArray, txRateStats, rxRateStats, chipPowerState);
     }
 
@@ -300,6 +327,21 @@ public class WifiPowerStatsManager {
         try {
             rateInfoBuffer.order(java.nio.ByteOrder.LITTLE_ENDIAN);
             rateInfoBuffer.rewind();
+            if (mVerboseLoggingEnabled) {
+                Log.d(TAG, "parseRateStatsList: numCores=" + numCores
+                        + ", limit=" + rateInfoBuffer.limit());
+                if (rateInfoBuffer.hasArray()) {
+                    byte[] array = rateInfoBuffer.array();
+                    int offset = rateInfoBuffer.arrayOffset();
+                    int length = rateInfoBuffer.limit();
+                    byte[] relevantData = java.util.Arrays.copyOfRange(array, offset,
+                            offset + length);
+                    Log.d(TAG, "Raw RateInfo Buffer: "
+                            + android.net.wifi.util.HexEncoding.encodeToString(relevantData));
+                } else {
+                    Log.d(TAG, "Buffer is not backed by an array.");
+                }
+            }
 
             List<List<WifiChipStats.RateInfo>> allCoreRateStats = new java.util.ArrayList<>();
 
@@ -312,6 +354,9 @@ public class WifiPowerStatsManager {
                 }
 
                 int numRates = rateInfoBuffer.getInt();
+                if (mVerboseLoggingEnabled) {
+                    Log.d(TAG, "Core " + coreIndex + " has " + numRates + " rates");
+                }
 
                 List<WifiChipStats.RateInfo> rateInfoList = new java.util.ArrayList<>(numRates);
                 for (int j = 0; j < numRates; j++) {
@@ -331,37 +376,43 @@ public class WifiPowerStatsManager {
         }
     }
 
+    // If rateInfoBuffer is null (optional attribute omitted by driver),
+    // default to empty rate lists for each core.
     private WifiChipStats.TxRateStats[] parseTxRateStatsArray(
             ByteBuffer rateInfoBuffer, int numCores) {
-        List<List<WifiChipStats.RateInfo>> allCoreRateStats =
-                parseRateStatsList(rateInfoBuffer, numCores);
-        if (allCoreRateStats == null) {
-            return null;
-        }
+        List<List<WifiChipStats.RateInfo>> allCoreRateStats = rateInfoBuffer != null
+                ? parseRateStatsList(rateInfoBuffer, numCores) : null;
 
         WifiChipStats.TxRateStats[] txRateStatsArray = new WifiChipStats.TxRateStats[numCores];
         for (int i = 0; i < numCores; i++) {
-            txRateStatsArray[i] = new WifiChipStats.TxRateStats(i, allCoreRateStats.get(i));
+            List<WifiChipStats.RateInfo> rates = (allCoreRateStats != null
+                    && i < allCoreRateStats.size())
+                    ? allCoreRateStats.get(i) : new java.util.ArrayList<>();
+            txRateStatsArray[i] = new WifiChipStats.TxRateStats(i, rates);
         }
         return txRateStatsArray;
     }
 
     private WifiChipStats.RxRateStats[] parseRxRateStatsArray(
             ByteBuffer rateInfoBuffer, int numCores) {
-        List<List<WifiChipStats.RateInfo>> allCoreRateStats =
-                parseRateStatsList(rateInfoBuffer, numCores);
-        if (allCoreRateStats == null) {
-            return null;
-        }
+        List<List<WifiChipStats.RateInfo>> allCoreRateStats = rateInfoBuffer != null
+                ? parseRateStatsList(rateInfoBuffer, numCores) : null;
 
         WifiChipStats.RxRateStats[] rxRateStatsArray = new WifiChipStats.RxRateStats[numCores];
         for (int i = 0; i < numCores; i++) {
-            rxRateStatsArray[i] = new WifiChipStats.RxRateStats(i, allCoreRateStats.get(i));
+            List<WifiChipStats.RateInfo> rates = (allCoreRateStats != null
+                    && i < allCoreRateStats.size())
+                    ? allCoreRateStats.get(i) : new java.util.ArrayList<>();
+            rxRateStatsArray[i] = new WifiChipStats.RxRateStats(i, rates);
         }
         return rxRateStatsArray;
     }
 
     private WifiChipStats.ChipPowerState parseChipPowerState(ByteBuffer chipPwrInfoBuffer) {
+        // Default to empty power state if optional attribute is omitted by driver.
+        if (chipPwrInfoBuffer == null) {
+            return new WifiChipStats.ChipPowerState(0, 0, new int[0]);
+        }
         try {
             chipPwrInfoBuffer.order(java.nio.ByteOrder.LITTLE_ENDIAN);
             chipPwrInfoBuffer.rewind();
@@ -369,13 +420,18 @@ public class WifiPowerStatsManager {
             int wlanPwrOnTimeMs = chipPwrInfoBuffer.getInt();
             int sleepLevelsNum = chipPwrInfoBuffer.getInt();
 
-            int[] sleepTimeMsPerLevels = new int[sleepLevelsNum];
-            for (int i = 0; i < sleepLevelsNum; i++) {
-                sleepTimeMsPerLevels[i] = chipPwrInfoBuffer.getInt();
+            int actualLevelsNum = Math.max(0, Math.min(sleepLevelsNum,
+                    POWER_STATS_MAX_NUM_SLEEP_LEVELS));
+            int[] sleepTimeMsPerLevels = new int[actualLevelsNum];
+            for (int i = 0; i < POWER_STATS_MAX_NUM_SLEEP_LEVELS; i++) {
+                int val = chipPwrInfoBuffer.getInt();
+                if (i < actualLevelsNum) {
+                    sleepTimeMsPerLevels[i] = val;
+                }
             }
 
             return new WifiChipStats.ChipPowerState(
-                wlanPwrOnTimeMs, sleepLevelsNum, sleepTimeMsPerLevels
+                wlanPwrOnTimeMs, actualLevelsNum, sleepTimeMsPerLevels
             );
 
         } catch (Exception e) {
@@ -401,14 +457,27 @@ public class WifiPowerStatsManager {
                 int rxTimeMs = radioInfoBuffer.getInt();
                 int rxListeningLevelsNum = radioInfoBuffer.getInt();
 
-                int[] rxListeningTimeMsPerLevels = new int[rxListeningLevelsNum];
-                for (int j = 0; j < rxListeningLevelsNum; j++) {
-                    rxListeningTimeMsPerLevels[j] = radioInfoBuffer.getInt();
+                int actualLevelsNum = Math.max(0, Math.min(rxListeningLevelsNum,
+                        POWER_STATS_MAX_NUM_RX_LISTENING_LEVELS));
+                int[] rxListeningTimeMsPerLevels = new int[actualLevelsNum];
+                for (int j = 0; j < POWER_STATS_MAX_NUM_RX_LISTENING_LEVELS; j++) {
+                    int val = radioInfoBuffer.getInt();
+                    if (j < actualLevelsNum) {
+                        rxListeningTimeMsPerLevels[j] = val;
+                    }
+                }
+
+                // Derive listening time if driver omits explicit levels
+                if (actualLevelsNum == 0) {
+                    actualLevelsNum = 1;
+                    int derivedIdleMs = Math.max(0,
+                            radioOnTimeMs - txTimeMs - rxTimeMs);
+                    rxListeningTimeMsPerLevels = new int[]{derivedIdleMs};
                 }
 
                 coreStatsArray[i] = new WifiChipStats.CoreRadioStats(
                     coreIndex, radioOnTimeMs, txTimeMs, rxTimeMs,
-                    rxListeningLevelsNum, rxListeningTimeMsPerLevels
+                    actualLevelsNum, rxListeningTimeMsPerLevels
                 );
             }
 
@@ -435,22 +504,30 @@ public class WifiPowerStatsManager {
      * @return A unified {@link WifiChipStats} object.
      */
     @Nullable
-    public WifiChipStats getPowerStatsForMetrics() {
+    public synchronized WifiChipStats getPowerStatsForMetrics() {
+        String interfaceName = getInterfaceName();
         WifiChipStats stats = null;
-        int statsSource = STATS_SOURCE_LEGACY;
 
-        if (isPowerStatsApiSupported()) {
+        WifiChipStats.SupportStatus chipSupportStatus = mNl80211Native != null
+                ? mNl80211Native.isGetChipStatsSupported(interfaceName)
+                : WifiChipStats.SupportStatus.UNKNOWN;
+
+        if (chipSupportStatus == WifiChipStats.SupportStatus.UNKNOWN) {
+            // Wi-Fi interface or capability not ready, returning null.
+            return null;
+        } else if (isPowerStatsApiSupported()
+                && chipSupportStatus == WifiChipStats.SupportStatus.SUPPORTED) {
             stats = getWlanPwrStats();
-            statsSource = STATS_SOURCE_NEW_POWER_STATS;
             if (stats == null) {
                 Log.e(TAG, "Failed to get power stats via new API.");
             }
         } else {
+            // Power stats API or chip stats not supported, fall back to LinkLayerStats.
             stats = LinkLayerToChipStatsConverter.convert(mLatestLinkLayerStats);
         }
 
         if (stats != null) {
-            addToHistory("Source: " + statsSource + ", Stats: " + stats);
+            addToHistory(stats.toString());
         }
         return stats;
     }
@@ -472,7 +549,9 @@ public class WifiPowerStatsManager {
             // Band Derivation
             int currentBand = 0;
             if (legacyStats.links != null && legacyStats.links.length > 0) {
-                currentBand = getBandFromFrequency(legacyStats.links[0].frequencyMhz);
+                if (legacyStats.links[0] != null) {
+                    currentBand = getBandFromFrequency(legacyStats.links[0].frequencyMhz);
+                }
             }
 
             // Core Radio Stats Mapping
@@ -481,7 +560,9 @@ public class WifiPowerStatsManager {
             if (legacyStats.radioStats != null) {
                 int numRadios = legacyStats.radioStats.length;
                 for (int i = 0; i < numRadios; i++) {
-                    coreStatsList.add(deriveCoreStats(legacyStats.radioStats[i]));
+                    if (legacyStats.radioStats[i] != null) {
+                        coreStatsList.add(deriveCoreStats(legacyStats.radioStats[i]));
+                    }
                 }
             } else {
                 coreStatsList.add(deriveCoreStatsFromTopLevel(legacyStats));
@@ -496,7 +577,7 @@ public class WifiPowerStatsManager {
 
             if (legacyStats.peerInfo != null) {
                 for (WifiLinkLayerStats.PeerInfo peer : legacyStats.peerInfo) {
-                    if (peer.rateStats != null) {
+                    if (peer != null && peer.rateStats != null) {
                         txRateInfos.addAll(mapRateInfos(peer.rateStats, true, currentBand));
                         rxRateInfos.addAll(mapRateInfos(peer.rateStats, false, currentBand));
                     }
@@ -510,6 +591,7 @@ public class WifiPowerStatsManager {
                     0, 0, new int[0]);
 
             return WifiChipStats.makeWifiChipStats(
+                    WifiChipStats.STATS_SOURCE_LEGACY,
                     coreStatsList.size(),
                     coreStatsList.toArray(new WifiChipStats.CoreRadioStats[0]),
                     txRateStatsList.toArray(new WifiChipStats.TxRateStats[0]),
@@ -548,6 +630,7 @@ public class WifiPowerStatsManager {
             if (legacyRates == null) return convertedList;
 
             for (WifiLinkLayerStats.RateStat rateStat : legacyRates) {
+                if (rateStat == null) continue;
                 long count = isTx ? rateStat.txMpdu : rateStat.rxMpdu;
 
                 if (count > 0) {
@@ -571,8 +654,9 @@ public class WifiPowerStatsManager {
         }
 
         private static WifiChipStats createEmptyStats() {
-            return WifiChipStats.makeWifiChipStats(0,
-                    new WifiChipStats.CoreRadioStats[0],
+            return WifiChipStats.makeWifiChipStats(
+                    WifiChipStats.STATS_SOURCE_LEGACY,
+                    0, new WifiChipStats.CoreRadioStats[0],
                     new WifiChipStats.TxRateStats[0],
                     new WifiChipStats.RxRateStats[0],
                     new WifiChipStats.ChipPowerState(0, 0, new int[0]));

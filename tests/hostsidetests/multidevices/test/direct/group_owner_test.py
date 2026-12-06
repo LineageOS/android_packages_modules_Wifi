@@ -23,7 +23,6 @@ import time
 
 from android.platform.test.annotations import ApiTest
 from mobly import asserts
-from mobly import base_test
 from mobly import records
 from mobly import test_runner
 from mobly import utils
@@ -33,39 +32,22 @@ from snippet_uiautomator import uiautomator
 from direct import constants
 from direct import p2p_utils
 import wifi_test_utils
+from direct.wifi_direct_test_base import WifiDirectTestBase
 
 _SERVICE_DISCOVER_RETRY = 3
 
-class GroupOwnerTest(base_test.BaseTestClass):
+class GroupOwnerTest(WifiDirectTestBase):
     """Test cases for p2p service discovery and group connection."""
 
-    ads: Sequence[android_device.AndroidDevice]
     group_owner_ad: android_device.AndroidDevice
     client_ad: android_device.AndroidDevice
 
-    def setup_class(self) -> None:
-        super().setup_class()
-        self.ads = self.register_controller(android_device, min_number=2)
-        utils.concurrent_exec(
-            self._setup_device,
-            param_list=[[ad] for ad in self.ads],
-            raise_on_exception=True,
-        )
+    def setup_roles(self) -> None:
         self.group_owner_ad, self.client_ad, *_ = self.ads
         self.group_owner_ad.debug_tag = (
             f'{self.group_owner_ad.serial}-GroupOwner'
         )
         self.client_ad.debug_tag = f'{self.client_ad.serial}-Client'
-
-    def _setup_device(self, ad: android_device.AndroidDevice) -> None:
-        ad.load_snippet('wifi', constants.WIFI_SNIPPET_PACKAGE_NAME)
-        # set the wifi snippet to foreground
-        ad.wifi.utilityBringToForeground()
-        # Load Snippet UiAutomator
-        ad.ui = uiautomator.UiDevice(ui=ad.wifi)
-        wifi_test_utils.enable_wifi_verbose_logging(ad)
-        wifi_test_utils.set_screen_on_and_unlock(ad)
-        wifi_test_utils.restart_wifi_and_disable_connection_scan(ad)
 
     @ApiTest([
         'android.net.wifi.p2p.WifiP2pManager#createGroup(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pConfig, android.net.wifi.p2p.WifiP2pManager.ActionListener)',
@@ -98,7 +80,7 @@ class GroupOwnerTest(base_test.BaseTestClass):
 
         # Step 3. Create a p2p group on the group owner.
         group_owner.ad.log.debug('Creating a p2p group.')
-        p2p_utils.create_group(group_owner, config=None)
+        frequency = p2p_utils.create_group(group_owner, config=None)
 
         # Step 4. Add UPnP service request and initiate p2p service discovery on
         # the client.
@@ -165,7 +147,7 @@ class GroupOwnerTest(base_test.BaseTestClass):
 
         # Step 3. Create a p2p group on the group owner.
         group_owner.ad.log.debug('Creating a p2p group.')
-        p2p_utils.create_group(group_owner, config=None)
+        frequency = p2p_utils.create_group(group_owner, config=None)
 
         # Step 4. Perform p2p service discovery on the client.
         client.ad.log.info('Searching for target p2p services.')
@@ -203,6 +185,39 @@ class GroupOwnerTest(base_test.BaseTestClass):
             constants.WpsInfo.DISPLAY,
         )
 
+    @ApiTest([
+        'android.net.wifi.p2p.WifiP2pManager#createGroup(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pConfig, android.net.wifi.p2p.WifiP2pManager.ActionListener)',
+        'android.net.wifi.p2p.WifiP2pManager#removeGroup(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pManager.ActionListener)',
+        'android.net.wifi.p2p.WifiP2pManager#discoverPeersOnSpecificFrequency(android.net.wifi.p2p.WifiP2pManager.Channel, int, android.net.wifi.p2p.WifiP2pManager.ActionListener)',
+    ])
+    def test_group_owner_targeted_discovery(self) -> None:
+        """Test p2p client discovers the group owner using targeted discovery.
+
+        Steps:
+        1. Initialize Wi-Fi p2p on both group owner and client.
+        2. Create a p2p group on the group owner and get its operating frequency.
+        3. Initiate targeted p2p device discovery on the client using the group's frequency. Verify that the client discovers the group owner.
+        4. The client connects the group owner with WPS PBC. Verify both devices show connection established status.
+        5. Remove the p2p group on the requester. Verify both devices show connection stopped status.
+        """
+
+        # Step 1. Initialize Wi-Fi p2p on both group owner and client.
+        logging.info('Initializing Wi-Fi p2p.')
+        group_owner = p2p_utils.setup_wifi_p2p(self.group_owner_ad)
+        client = p2p_utils.setup_wifi_p2p(self.client_ad)
+
+        # Step 2. Create a p2p group on the group owner.
+        group_owner.ad.log.debug('Creating a p2p group.')
+        frequency = p2p_utils.create_group(group_owner, config=None)
+
+        # Step 3 - 5. Verify that the client can join the group with targeted discovery.
+        self._test_join_group(
+            client,
+            group_owner,
+            constants.WpsInfo.PBC,
+            frequency=frequency,
+        )
+
     def _add_local_services(self, device: p2p_utils.DeviceState) -> None:
         """Adds local services on the given device."""
         device.ad.log.debug('Setting up p2p local services.')
@@ -222,12 +237,14 @@ class GroupOwnerTest(base_test.BaseTestClass):
         client: p2p_utils.DeviceState,
         group_owner: p2p_utils.DeviceState,
         wps_config: constants.WpsInfo,
+        frequency: int | None = None,
     ):
         # Step 5. Initiate p2p device discovery on the client.
         client.ad.log.info('Searching for the target group owner.')
         peer_p2p_device = p2p_utils.discover_group_owner(
             client=client,
             group_owner_address=group_owner.p2p_device.device_address,
+            frequency=frequency,
         )
         asserts.assert_true(
             peer_p2p_device.is_group_owner,
@@ -253,31 +270,7 @@ class GroupOwnerTest(base_test.BaseTestClass):
             client, group_owner, is_group_negotiation=False
         )
 
-    def _teardown_wifi_p2p(self, ad: android_device.AndroidDevice):
-        try:
-            p2p_utils.teardown_wifi_p2p(ad)
-        finally:
-            ad.services.create_output_excerpts_all(self.current_test_info)
 
-    def teardown_test(self) -> None:
-        utils.concurrent_exec(
-            self._teardown_wifi_p2p,
-            param_list=[[ad] for ad in self.ads],
-            raise_on_exception=True,
-        )
-        time.sleep(5)
-
-    def teardown_class(self):
-        utils.concurrent_exec(
-            wifi_test_utils.restore_wifi_auto_join,
-            param_list=[[ad] for ad in self.ads],
-            raise_on_exception=True,
-        )
-
-    def on_fail(self, record: records.TestResult) -> None:
-        wifi_test_utils.take_bug_reports(
-            self.ads, destination=self.current_test_info.output_path
-        )
 
 
 if __name__ == '__main__':

@@ -71,6 +71,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -98,6 +99,7 @@ import android.hardware.wifi.supplicant.V1_4.ISupplicantStaIfaceCallback.Associa
 import android.hardware.wifi.supplicant.V1_4.ISupplicantStaIfaceCallback.MboAssocDisallowedReasonCode;
 import android.net.CaptivePortalData;
 import android.net.ConnectivityDiagnosticsManager;
+import android.net.ConnectivityDiagnosticsManager.ConnectivityDiagnosticsCallback;
 import android.net.DhcpResultsParcelable;
 import android.net.InetAddresses;
 import android.net.IpConfiguration;
@@ -127,10 +129,14 @@ import android.net.vcn.VcnManager;
 import android.net.vcn.VcnNetworkPolicyResult;
 import android.net.wifi.BlockingOption;
 import android.net.wifi.IActionListener;
+import android.net.wifi.IDeviceWiphyCapabilitiesCallback;
+import android.net.wifi.ISignalPollCallback;
+import android.net.wifi.ITxPacketCountersCallback;
 import android.net.wifi.MloLink;
 import android.net.wifi.ScanResult;
 import android.net.wifi.SecurityParams;
 import android.net.wifi.SupplicantState;
+import android.net.wifi.TxPacketCounters;
 import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiConfiguration.KeyMgmt;
 import android.net.wifi.WifiContext;
@@ -140,6 +146,7 @@ import android.net.wifi.WifiManager;
 import android.net.wifi.WifiNetworkAgentSpecifier;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.net.wifi.WifiScanner;
+import android.net.wifi.WifiSignalPollResults;
 import android.net.wifi.WifiSsid;
 import android.net.wifi.flags.Flags;
 import android.net.wifi.hotspot2.IProvisioningCallback;
@@ -155,6 +162,7 @@ import android.os.Looper;
 import android.os.Messenger;
 import android.os.PowerManager;
 import android.os.Process;
+import android.os.RemoteException;
 import android.os.UserHandle;
 import android.os.test.TestLooper;
 import android.provider.Settings;
@@ -752,6 +760,8 @@ public class ClientModeImplTest extends WifiBaseTest {
         when(mPrimaryClientModeManager.getSupportedFeaturesBitSet()).thenReturn(
                 createCapabilityBitset(
                         WifiManager.WIFI_FEATURE_WPA3_SAE, WifiManager.WIFI_FEATURE_OWE));
+        when(mActiveModeWarden.getSupportedFeatureSet()).thenAnswer(
+                ans -> mPrimaryClientModeManager.getSupportedFeaturesBitSet());
         when(mWifiInjector.getWifiGlobals()).thenReturn(mWifiGlobals);
         when(mWifiInjector.getWifiHandlerThread()).thenReturn(mWifiHandlerThread);
         when(mWifiInjector.getSsidTranslator()).thenReturn(mSsidTranslator);
@@ -934,7 +944,11 @@ public class ClientModeImplTest extends WifiBaseTest {
                 // not the correct type
                 return false;
             }
-            NetworkInfo networkInfo = intent.getParcelableExtra(WifiManager.EXTRA_NETWORK_INFO);
+            NetworkInfo networkInfo =
+                    SdkLevel.isAtLeastT()
+                            ? intent.getParcelableExtra(
+                                    WifiManager.EXTRA_NETWORK_INFO, NetworkInfo.class)
+                            : intent.getParcelableExtra(WifiManager.EXTRA_NETWORK_INFO);
             return networkInfo.getDetailedState() == mState;
         }
     }
@@ -1196,6 +1210,58 @@ public class ClientModeImplTest extends WifiBaseTest {
     }
 
     /**
+     * Tests that starting connection with a forced BSSID correctly limits the matching scan
+     * results passed to the candidate key selection method and update config.
+     */
+    @Test
+    public void triggerConnectWithBssidFiltering() throws Exception {
+        String ssid = "TestBssidFilterSsid";
+        String targetBssid = "00:11:22:33:44:55";
+        String otherBssid = "00:11:22:33:44:66";
+
+        WifiConfiguration config = spy(WifiConfigurationTestUtil.createOpenNetwork(
+                ScanResultUtil.createQuotedSsid(ssid)));
+        config.networkId = FRAMEWORK_NETWORK_ID;
+        config.setRandomizedMacAddress(TEST_LOCAL_MAC_ADDRESS);
+        config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_AUTO;
+        config.BSSID = targetBssid;
+
+        // ScanResult 1: matching BSSID
+        ScanResult scanResult1 = new ScanResult.Builder(WifiSsid.fromUtf8Text(ssid), targetBssid)
+                .setCaps("[ESS]")
+                .setRssi(-50)
+                .setFrequency(2412)
+                .build();
+        ScanResult.InformationElement ie1 = createIE(ScanResult.InformationElement.EID_SSID,
+                ssid.getBytes(StandardCharsets.UTF_8));
+        scanResult1.informationElements = new ScanResult.InformationElement[]{ie1};
+
+        // ScanResult 2: mismatching BSSID
+        ScanResult scanResult2 = new ScanResult.Builder(WifiSsid.fromUtf8Text(ssid), otherBssid)
+                .setCaps("[ESS]")
+                .setRssi(-40)
+                .setFrequency(5180)
+                .build();
+        ScanResult.InformationElement ie2 = createIE(ScanResult.InformationElement.EID_SSID,
+                ssid.getBytes(StandardCharsets.UTF_8));
+        scanResult2.informationElements = new ScanResult.InformationElement[]{ie2};
+
+        when(mScanRequestProxy.getScanResults()).thenReturn(Arrays.asList(scanResult1, scanResult2));
+
+        ArgumentCaptor<List<ScanDetail>> scanDetailsCaptor = ArgumentCaptor.forClass(List.class);
+        when(mWifiNetworkSelector.getCandidatesForUserSelection(any(), scanDetailsCaptor.capture()))
+                .thenReturn(new ArrayList<>());
+
+        setupAndStartConnectSequence(config);
+
+        // Verify only scanResult1 was passed to the network selector
+        List<ScanDetail> capturedScanDetails = scanDetailsCaptor.getValue();
+        assertEquals(1, capturedScanDetails.size());
+        assertEquals(targetBssid, capturedScanDetails.get(0).getBSSIDString());
+    }
+
+
+    /**
      * Tests the network connection initiation sequence with the default network request pending
      * from WifiNetworkFactory.
      * This simulates the connect sequence using the public
@@ -1241,6 +1307,8 @@ public class ClientModeImplTest extends WifiBaseTest {
     @Test
     public void testConnect() throws Exception {
         connect(null);
+        verify(mWifiBlocklistMonitor).noteL2ConnectionEstablished(eq(TEST_BSSID_STR),
+                eq(mConnectedNetwork.SSID));
     }
 
     private void connect() throws Exception {
@@ -1391,7 +1459,7 @@ public class ClientModeImplTest extends WifiBaseTest {
         verify(mWifiStateTracker).updateState(WIFI_IFACE_NAME, WifiStateTracker.CONNECTED);
         assertEquals("L3ConnectedState", getCurrentState().getName());
         verify(mWifiMetrics).incrementNumOfCarrierWifiConnectionSuccess();
-        verify(mWifiLockManager).updateWifiClientConnected(mClientModeManager, true);
+        verify(mWifiDeviceStateChangeManager).handleStaConnectionStateChanged(true, sFreq);
         verify(mWifiNative).getConnectionCapabilities(any());
         verify(mThroughputPredictor).predictMaxTxThroughput(any());
         verify(mWifiMetrics).setConnectionMaxSupportedLinkSpeedMbps(WIFI_IFACE_NAME, 90, 80);
@@ -1400,19 +1468,21 @@ public class ClientModeImplTest extends WifiBaseTest {
         validateConnectionInfo();
     }
 
-    /**
-     * Tests MLO link speed update.
-     */
-    @Test
-    public void testMloLinkSpeedUpdate() throws Exception {
 
+    private void testMloLinkSpeed(int individualTxSpeed, int individualRxSpeed, int assocLinkCount,
+            int strLinkCount, int numLinks, int[] frequencies, MacAddress[] linkMacAddresses,
+            int expectedMaxTxSpeed, int expectedMaxRxSpeed) throws Exception {
         // Initialize
-        when(mThroughputPredictor.predicMaxRxThroughputForMloLink(any(), any())).thenReturn(100);
-        when(mThroughputPredictor.predicMaxTxThroughputForMloLink(any(), any())).thenReturn(200);
+        when(mThroughputPredictor.predictMaxRxThroughputForMloLink(any(), any())).thenReturn(
+                individualRxSpeed);
+        when(mThroughputPredictor.predictMaxTxThroughputForMloLink(any(), any())).thenReturn(
+                individualTxSpeed);
+        when(mWifiNative.getMaxMloAssociationLinkCount(WIFI_IFACE_NAME)).thenReturn(assocLinkCount);
+        when(mWifiNative.getMaxMloStrLinkCount(WIFI_IFACE_NAME)).thenReturn(strLinkCount);
 
         connect();
         setScanResultWithMloInfo();
-        setConnectionMloLinksInfo();
+        setConnectionMloLinksInfo(numLinks, frequencies, linkMacAddresses);
         mLooper.dispatchAll();
 
         // Association
@@ -1422,11 +1492,143 @@ public class ClientModeImplTest extends WifiBaseTest {
         mLooper.dispatchAll();
 
         // Verify
+        assertEquals(expectedMaxRxSpeed, mWifiInfo.getMaxSupportedRxLinkSpeedMbps());
+        assertEquals(expectedMaxTxSpeed, mWifiInfo.getMaxSupportedTxLinkSpeedMbps());
         List<MloLink> affiliatedMloLinks = mWifiInfo.getAffiliatedMloLinks();
-        assertEquals(2, affiliatedMloLinks.size());
-        MloLink link = affiliatedMloLinks.get(0);
-        assertEquals(100, link.getMaxSupportedRxLinkSpeedMbps());
-        assertEquals(200, link.getMaxSupportedTxLinkSpeedMbps());
+        assertEquals(numLinks, affiliatedMloLinks.size());
+        for (int i = 0; i < numLinks; i++) {
+            MloLink link = affiliatedMloLinks.get(i);
+            assertEquals(individualRxSpeed, link.getMaxSupportedRxLinkSpeedMbps());
+            assertEquals(individualTxSpeed, link.getMaxSupportedTxLinkSpeedMbps());
+            assertEquals(linkMacAddresses[i % linkMacAddresses.length], link.getStaMacAddress());
+        }
+    }
+
+    /**
+     * Tests MLO link speed update when ThroughputPredictor returns UNKNOWN.
+     */
+    @Test
+    public void testMloLinkSpeedUpdate_PredictorReturnsUnknown() throws Exception {
+        when(mThroughputPredictor.predictMaxRxThroughputForMloLink(any(), any())).thenReturn(
+                WifiInfo.LINK_SPEED_UNKNOWN);
+        when(mThroughputPredictor.predictMaxTxThroughputForMloLink(any(), any())).thenReturn(
+                WifiInfo.LINK_SPEED_UNKNOWN);
+        when(mWifiNative.getMaxMloAssociationLinkCount(WIFI_IFACE_NAME)).thenReturn(2);
+        when(mWifiNative.getMaxMloStrLinkCount(WIFI_IFACE_NAME)).thenReturn(2); // MLMR
+
+        connect();
+        setScanResultWithMloInfo();
+        MacAddress[] macs = new MacAddress[]{TEST_MLO_LINK_ADDR, TEST_MLO_LINK_ADDR_1};
+        setConnectionMloLinksInfo(2, new int[]{2437, 5180}, macs);
+        mLooper.dispatchAll();
+
+        // Association
+        mCmi.sendMessage(WifiMonitor.SUPPLICANT_STATE_CHANGE_EVENT, 0, 0,
+                new StateChangeResult(FRAMEWORK_NETWORK_ID, TEST_WIFI_SSID, TEST_BSSID_STR, sFreq,
+                        SupplicantState.ASSOCIATED));
+        mLooper.dispatchAll();
+
+        assertEquals(WifiInfo.LINK_SPEED_UNKNOWN, mWifiInfo.getMaxSupportedRxLinkSpeedMbps());
+        assertEquals(WifiInfo.LINK_SPEED_UNKNOWN, mWifiInfo.getMaxSupportedTxLinkSpeedMbps());
+    }
+
+    /**
+     * Tests MLO link speed update when ConnectionMloLinksInfo has empty links.
+     */
+    @Test
+    public void testMloLinkSpeedUpdate_EmptyLinks() throws Exception {
+        when(mWifiNative.getMaxMloAssociationLinkCount(WIFI_IFACE_NAME)).thenReturn(2);
+        when(mWifiNative.getMaxMloStrLinkCount(WIFI_IFACE_NAME)).thenReturn(2);
+
+        connect();
+        setScanResultWithMloInfo();
+
+        // Setup empty links
+        mConnectionCapabilities.wifiStandard = ScanResult.WIFI_STANDARD_11BE;
+        WifiNative.ConnectionMloLinksInfo info = new WifiNative.ConnectionMloLinksInfo();
+        info.links = new WifiNative.ConnectionMloLink[0]; // Empty array
+        when(mWifiNative.getConnectionMloLinksInfo(WIFI_IFACE_NAME)).thenReturn(info);
+        mLooper.dispatchAll();
+
+        // Association
+        mCmi.sendMessage(WifiMonitor.SUPPLICANT_STATE_CHANGE_EVENT, 0, 0,
+                new StateChangeResult(FRAMEWORK_NETWORK_ID, TEST_WIFI_SSID, TEST_BSSID_STR, sFreq,
+                        SupplicantState.ASSOCIATED));
+        mLooper.dispatchAll();
+
+        assertEquals(WifiInfo.LINK_SPEED_UNKNOWN, mWifiInfo.getMaxSupportedRxLinkSpeedMbps());
+        assertEquals(WifiInfo.LINK_SPEED_UNKNOWN, mWifiInfo.getMaxSupportedTxLinkSpeedMbps());
+    }
+
+    /**
+     * Tests MLO link speed update when chip capabilities are invalid (0).
+     */
+    @Test
+    public void testMloLinkSpeedUpdate_InvalidChipCaps() throws Exception {
+        when(mThroughputPredictor.predictMaxRxThroughputForMloLink(any(), any())).thenReturn(100);
+        when(mThroughputPredictor.predictMaxTxThroughputForMloLink(any(), any())).thenReturn(200);
+        when(mWifiNative.getMaxMloAssociationLinkCount(WIFI_IFACE_NAME)).thenReturn(0);
+        when(mWifiNative.getMaxMloStrLinkCount(WIFI_IFACE_NAME)).thenReturn(0);
+
+        connect();
+        setScanResultWithMloInfo();
+        MacAddress[] macs = new MacAddress[]{TEST_MLO_LINK_ADDR, TEST_MLO_LINK_ADDR_1};
+        setConnectionMloLinksInfo(2, new int[]{2437, 5180}, macs);
+        mLooper.dispatchAll();
+
+        // Association
+        mCmi.sendMessage(WifiMonitor.SUPPLICANT_STATE_CHANGE_EVENT, 0, 0,
+                new StateChangeResult(FRAMEWORK_NETWORK_ID, TEST_WIFI_SSID, TEST_BSSID_STR, sFreq,
+                        SupplicantState.ASSOCIATED));
+        mLooper.dispatchAll();
+
+        // Should fallback to default behavior
+        assertEquals(100, mWifiInfo.getMaxSupportedRxLinkSpeedMbps());
+        assertEquals(200, mWifiInfo.getMaxSupportedTxLinkSpeedMbps());
+    }
+
+    /**
+     * Tests MLO MLMR link speed update.
+     */
+    @Test
+
+    public void testMloMlmrLinkSpeedUpdate() throws Exception {
+        // MLMR: Expected speeds are sum of links
+        MacAddress[] macs = new MacAddress[]{TEST_MLO_LINK_ADDR, TEST_MLO_LINK_ADDR_1};
+        testMloLinkSpeed(100, 200, 2, 2, 2, new int[]{2437, 5180}, macs, 200, 400);
+    }
+
+    /**
+     * Tests MLO MLSR link speed update.
+     */
+    @Test
+    public void testMloMlsrLinkSpeedUpdate() throws Exception {
+        // MLSR: Expected speeds are max of links
+        MacAddress[] macs = new MacAddress[]{TEST_MLO_LINK_ADDR, TEST_MLO_LINK_ADDR_1};
+        testMloLinkSpeed(300, 500, 2, 1, 2, new int[]{2437, 5180}, macs, 300, 500);
+    }
+
+    /**
+     * Tests BSS_FREQUENCY_CHANGED_EVENT updates link speed.
+     */
+    @Test
+    public void testBssFrequencyChangedEventUpdatesLinkSpeed() throws Exception {
+        MacAddress[] macs = new MacAddress[]{TEST_MLO_LINK_ADDR, TEST_MLO_LINK_ADDR_1};
+        // Initial connection state
+        testMloLinkSpeed(300, 500, 2, 1, 2, new int[]{2437, 5180}, macs, 300, 500);
+
+
+        // Simulate frequency change and capabilities update
+        when(mThroughputPredictor.predictMaxRxThroughputForMloLink(any(), any())).thenReturn(1200);
+        when(mThroughputPredictor.predictMaxTxThroughputForMloLink(any(), any())).thenReturn(1100);
+        setConnectionMloLinksInfo(2, new int[]{5180, 5745}, macs);
+
+        mCmi.sendMessage(WifiMonitor.BSS_FREQUENCY_CHANGED_EVENT, 5745, 0);
+        mLooper.dispatchAll();
+
+        // Verify speeds are updated
+        assertEquals(1100, mWifiInfo.getMaxSupportedTxLinkSpeedMbps());
+        assertEquals(1200, mWifiInfo.getMaxSupportedRxLinkSpeedMbps());
     }
 
     private void connectWithIpProvisionTimeout(boolean lateDhcpResponse) throws Exception {
@@ -1583,7 +1785,7 @@ public class ClientModeImplTest extends WifiBaseTest {
         verify(mWifiStateTracker).updateState(WIFI_IFACE_NAME, WifiStateTracker.CONNECTED);
         assertEquals("L3ConnectedState", getCurrentState().getName());
         verify(mWifiMetrics).incrementNumOfCarrierWifiConnectionSuccess();
-        verify(mWifiLockManager).updateWifiClientConnected(mClientModeManager, true);
+        verify(mWifiDeviceStateChangeManager).handleStaConnectionStateChanged(true, sFreq);
         verify(mWifiNative).getConnectionCapabilities(any());
         verify(mThroughputPredictor).predictMaxTxThroughput(any());
         verify(mWifiMetrics).setConnectionMaxSupportedLinkSpeedMbps(WIFI_IFACE_NAME, 90, 80);
@@ -2568,6 +2770,25 @@ public class ClientModeImplTest extends WifiBaseTest {
         verify(mWifiNative, times(1)).connectToNetwork(eq(WIFI_IFACE_NAME), any());
     }
 
+    @Test
+    public void connectToNewNetworkAlreadyConnectingByAutoConnect() throws Exception {
+        triggerConnect();
+
+        // try to connect to the same network (already connecting by auto-connect)
+        // as a newly added network
+        IActionListener connectActionListener = mock(IActionListener.class);
+        mCmi.connectNetwork(
+                new NetworkUpdateResult(FRAMEWORK_NETWORK_ID,
+                        WifiManager.AddNetworkResult.STATUS_SUCCESS, false, false, true, true),
+                new ActionListenerWrapper(connectActionListener),
+                Binder.getCallingUid(), OP_PACKAGE_NAME, null);
+        mLooper.dispatchAll();
+        verify(connectActionListener).onSuccess();
+
+        // Verify that we didn't trigger a second connection.
+        verify(mWifiNative, times(1)).connectToNetwork(eq(WIFI_IFACE_NAME), any());
+    }
+
     /**
      * If caller tries to connect to a network that is already connecting, the connection request
      * should succeed.
@@ -3220,10 +3441,10 @@ public class ClientModeImplTest extends WifiBaseTest {
     public void disconnect() throws Exception {
         when(mWifiScoreCard.detectAbnormalDisconnection(any()))
                 .thenReturn(WifiHealthMonitor.REASON_SHORT_CONNECTION_NONLOCAL);
-        InOrder inOrderWifiLockManager = inOrder(mWifiLockManager);
+        InOrder inOrderWifiDeviceStateChangeManager = inOrder(mWifiDeviceStateChangeManager);
         connect();
-        inOrderWifiLockManager.verify(mWifiLockManager)
-                .updateWifiClientConnected(mClientModeManager, true);
+        inOrderWifiDeviceStateChangeManager.verify(mWifiDeviceStateChangeManager)
+                .handleStaConnectionStateChanged(true, sFreq);
 
         DisconnectEventInfo disconnectEventInfo =
                 new DisconnectEventInfo(mConnectedNetwork.SSID, TEST_BSSID_STR, 0, false);
@@ -3237,8 +3458,8 @@ public class ClientModeImplTest extends WifiBaseTest {
         verify(mWifiStateTracker).updateState(WIFI_IFACE_NAME, WifiStateTracker.DISCONNECTED);
         assertEquals("DisconnectedState", getCurrentState().getName());
         verify(mCmiMonitor).onConnectionEnd(mClientModeManager);
-        inOrderWifiLockManager.verify(mWifiLockManager)
-                .updateWifiClientConnected(mClientModeManager, false);
+        inOrderWifiDeviceStateChangeManager.verify(mWifiDeviceStateChangeManager)
+                .handleStaConnectionStateChanged(false, 0);
         verify(mWifiScoreCard).detectAbnormalDisconnection(WIFI_IFACE_NAME);
         verify(mWifiDiagnostics).takeBugReport(anyString(), anyString());
         verify(mWifiNative).disableNetwork(WIFI_IFACE_NAME);
@@ -3887,6 +4108,16 @@ public class ClientModeImplTest extends WifiBaseTest {
         assertFalse(mCmi.isRecentlySelectedByTheUser(currentConfig));
     }
 
+    /**
+     * Test that the helper method
+     * {@link ClientModeImpl#isRecentlySelectedByTheUser(WifiConfiguration)}
+     * returns false when currentConfig is null.
+     */
+    @Test
+    public void testIsRecentlySelectedByTheUser_nullConfig() {
+        assertFalse(mCmi.isRecentlySelectedByTheUser(null));
+    }
+
     private void expectRegisterNetworkAgent(Consumer<NetworkAgentConfig> configChecker,
             Consumer<NetworkCapabilities> networkCapabilitiesChecker) {
         // Expects that the code calls registerNetworkAgent and provides a way for the test to
@@ -4069,7 +4300,7 @@ public class ClientModeImplTest extends WifiBaseTest {
 
         validateConnectionInfo();
         // RSSI should be updated after supplicant associates.
-        assertEquals(signalPollResults.getRssi(), mWifiInfo.getRssi());
+        assertEquals(signalPollResults.getRssiDbm(), mWifiInfo.getRssi());
         assertRssiChangeBroadcastSent(1);
     }
 
@@ -4098,10 +4329,10 @@ public class ClientModeImplTest extends WifiBaseTest {
         WifiInfo wifiInfo = mWifiInfo;
         assertEquals(llStats.txmpdu_be, wifiInfo.txSuccess);
         assertEquals(llStats.rxmpdu_bk, wifiInfo.rxSuccess);
-        assertEquals(signalPollResults.getRssi(), wifiInfo.getRssi());
-        assertEquals(signalPollResults.getTxLinkSpeed(), wifiInfo.getLinkSpeed());
-        assertEquals(signalPollResults.getTxLinkSpeed(), wifiInfo.getTxLinkSpeedMbps());
-        assertEquals(signalPollResults.getRxLinkSpeed(), wifiInfo.getRxLinkSpeedMbps());
+        assertEquals(signalPollResults.getRssiDbm(), wifiInfo.getRssi());
+        assertEquals(signalPollResults.getTxLinkSpeedMbps(), wifiInfo.getLinkSpeed());
+        assertEquals(signalPollResults.getTxLinkSpeedMbps(), wifiInfo.getTxLinkSpeedMbps());
+        assertEquals(signalPollResults.getRxLinkSpeedMbps(), wifiInfo.getRxLinkSpeedMbps());
         assertEquals(sFreq, wifiInfo.getFrequency());
         verify(mPerNetwork, atLeastOnce()).getTxLinkBandwidthKbps();
         verify(mPerNetwork, atLeastOnce()).getRxLinkBandwidthKbps();
@@ -4483,6 +4714,147 @@ public class ClientModeImplTest extends WifiBaseTest {
 
     /**
      * Verifies that when
+     * 1. the corresponding config and flag are enabled and
+     * 2. the MAC configuration fails.
+     *
+     * Then the connection attempt is dropped.
+     */
+    @Test
+    public void testConnectDroppedWhenMacConfigurationFails() throws Exception {
+        when(com.android.wifi.flags.Flags.dropConnectionWhenMacConfigurationFails())
+                .thenReturn(true);
+        mResources.setBoolean(R.bool.config_wifiDropConnectionWhenMacConfigurationFails, true);
+
+        when(mWifiNative.setStaMacAddress(any(), any())).thenReturn(false);
+
+        // Initialize a network and attempt to connect.
+        initializeAndAddNetworkAndVerifySuccess();
+        WifiConfiguration config = mConnectedNetwork;
+        config.networkId = FRAMEWORK_NETWORK_ID;
+        config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_AUTO;
+        config.setRandomizedMacAddress(TEST_LOCAL_MAC_ADDRESS);
+
+        when(mWifiConfigManager.getConfiguredNetwork(eq(config.networkId)))
+                .thenReturn(config);
+        when(mWifiConfigManager.getConfiguredNetworkWithoutMasking(
+                eq(config.networkId))).thenReturn(config);
+
+        mCmi.sendMessage(ClientModeImpl.CMD_START_CONNECT, config.networkId, Process.SYSTEM_UID,
+                TEST_BSSID_STR);
+        mLooper.dispatchAll();
+
+        assertNotEquals("L2ConnectingState", mCmi.getCurrentState().getName());
+        verify(mWifiNative, never()).connectToNetwork(any(), any());
+    }
+
+    /**
+     * Verifies that when
+     * 1. the corresponding config and flag are enabled and
+     * 2. the MAC address is already set to the desired MAC address.
+     *
+     * Then the connection attempt proceeds.
+     */
+    @Test
+    public void testConnectProceedsWhenMacAddressAlreadySet() throws Exception {
+        when(com.android.wifi.flags.Flags.dropConnectionWhenMacConfigurationFails())
+                .thenReturn(true);
+        mResources.setBoolean(R.bool.config_wifiDropConnectionWhenMacConfigurationFails, true);
+
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_LOCAL_MAC_ADDRESS.toString());
+
+        // Initialize a network and attempt to connect.
+        initializeAndAddNetworkAndVerifySuccess();
+        WifiConfiguration config = mConnectedNetwork;
+        config.networkId = FRAMEWORK_NETWORK_ID;
+        config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_AUTO;
+        config.setRandomizedMacAddress(TEST_LOCAL_MAC_ADDRESS);
+
+        when(mWifiConfigManager.getConfiguredNetwork(eq(config.networkId)))
+                .thenReturn(config);
+        when(mWifiConfigManager.getConfiguredNetworkWithoutMasking(
+                eq(config.networkId))).thenReturn(config);
+
+        mCmi.sendMessage(ClientModeImpl.CMD_START_CONNECT, config.networkId, Process.SYSTEM_UID,
+                TEST_BSSID_STR);
+        mLooper.dispatchAll();
+
+        assertEquals("L2ConnectingState", mCmi.getCurrentState().getName());
+        verify(mWifiNative).connectToNetwork(any(), any());
+    }
+
+    /**
+     * Verifies that when
+     * 1. the corresponding aconfig flag is disabled and
+     * 2. even if MAC configuration fails.
+     *
+     * Then the connection attempt proceeds.
+     */
+    @Test
+    public void testConnectProceedsWhenMacConfigurationFailsIfFlagDisabled() throws Exception {
+        when(com.android.wifi.flags.Flags.dropConnectionWhenMacConfigurationFails())
+                .thenReturn(false);
+        mResources.setBoolean(R.bool.config_wifiDropConnectionWhenMacConfigurationFails, true);
+
+        when(mWifiNative.setStaMacAddress(any(), any())).thenReturn(false);
+
+        // Initialize a network and attempt to connect.
+        initializeAndAddNetworkAndVerifySuccess();
+        WifiConfiguration config = mConnectedNetwork;
+        config.networkId = FRAMEWORK_NETWORK_ID;
+        config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_AUTO;
+        config.setRandomizedMacAddress(TEST_LOCAL_MAC_ADDRESS);
+
+        when(mWifiConfigManager.getConfiguredNetwork(eq(config.networkId)))
+                .thenReturn(config);
+        when(mWifiConfigManager.getConfiguredNetworkWithoutMasking(
+                eq(config.networkId))).thenReturn(config);
+
+        mCmi.sendMessage(ClientModeImpl.CMD_START_CONNECT, config.networkId, Process.SYSTEM_UID,
+                TEST_BSSID_STR);
+        mLooper.dispatchAll();
+
+        assertEquals("L2ConnectingState", mCmi.getCurrentState().getName());
+        verify(mWifiNative).connectToNetwork(any(), any());
+    }
+
+    /**
+     * Verifies that when
+     * 1. the corresponding resource config is disabled and
+     * 2. even if MAC configuration fails.
+     *
+     * Then the connection attempt proceeds.
+     */
+    @Test
+    public void testConnectProceedsWhenMacConfigurationFailsIfResourceDisabled() throws Exception {
+        when(com.android.wifi.flags.Flags.dropConnectionWhenMacConfigurationFails())
+                .thenReturn(true);
+        mResources.setBoolean(R.bool.config_wifiDropConnectionWhenMacConfigurationFails, false);
+
+        when(mWifiNative.setStaMacAddress(any(), any())).thenReturn(false);
+
+        // Initialize a network and attempt to connect.
+        initializeAndAddNetworkAndVerifySuccess();
+        WifiConfiguration config = mConnectedNetwork;
+        config.networkId = FRAMEWORK_NETWORK_ID;
+        config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_AUTO;
+        config.setRandomizedMacAddress(TEST_LOCAL_MAC_ADDRESS);
+
+        when(mWifiConfigManager.getConfiguredNetwork(eq(config.networkId)))
+                .thenReturn(config);
+        when(mWifiConfigManager.getConfiguredNetworkWithoutMasking(
+                eq(config.networkId))).thenReturn(config);
+
+        mCmi.sendMessage(ClientModeImpl.CMD_START_CONNECT, config.networkId, Process.SYSTEM_UID,
+                TEST_BSSID_STR);
+        mLooper.dispatchAll();
+
+        assertEquals("L2ConnectingState", mCmi.getCurrentState().getName());
+        verify(mWifiNative).connectToNetwork(any(), any());
+    }
+
+    /**
+     * Verifies that when
      * 1. connected MAC randomization is on and
      * 2. macRandomizationSetting of the WifiConfiguration is RANDOMIZATION_AUTO and
      * 3. randomized MAC for the network to connect to is same as the current MAC.
@@ -4643,7 +5015,6 @@ public class ClientModeImplTest extends WifiBaseTest {
 
     /**
      * Verify that we don't crash when WifiNative returns null as the current MAC address.
-     * @throws Exception
      */
     @Test
     public void testMacRandomizationWifiNativeReturningNull() throws Exception {
@@ -4652,6 +5023,319 @@ public class ClientModeImplTest extends WifiBaseTest {
 
         connect();
         verify(mWifiNative).setStaMacAddress(WIFI_IFACE_NAME, TEST_LOCAL_MAC_ADDRESS);
+    }
+
+    /**
+     * Verifies that configureRandomizedMacAddress returns INVALID_WIFI_CONFIGURATION when the
+     * config is null.
+     */
+    @Test
+    public void testConfigureRandomizedMacAddress_NullConfig() throws Exception {
+        assertEquals(ClientModeImpl.SetMacAddressStatus.INVALID_WIFI_CONFIGURATION,
+                mCmi.configureRandomizedMacAddress(null));
+    }
+
+    /**
+     * Verifies that configureRandomizedMacAddress returns INVALID_MAC_ADDRESS when the config has
+     * an invalid MAC address.
+     */
+    @Test
+    public void testConfigureRandomizedMacAddress_InvalidMac() throws Exception {
+        WifiConfiguration config = new WifiConfiguration();
+        config.setRandomizedMacAddress(MacAddress.fromString(WifiInfo.DEFAULT_MAC_ADDRESS));
+        assertEquals(ClientModeImpl.SetMacAddressStatus.INVALID_MAC_ADDRESS,
+                 mCmi.configureRandomizedMacAddress(config));
+    }
+
+    /**
+     * Verifies that configureRandomizedMacAddress returns MAC_ADDRESS_ALREADY_SET when the config
+     * has a MAC address that is the same as the current MAC address.
+     */
+    @Test
+    public void testConfigureRandomizedMacAddress_AlreadySet() throws Exception {
+        WifiConfiguration config = new WifiConfiguration();
+        config.setRandomizedMacAddress(TEST_LOCAL_MAC_ADDRESS);
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_LOCAL_MAC_ADDRESS.toString());
+        assertEquals(ClientModeImpl.SetMacAddressStatus.MAC_ADDRESS_ALREADY_SET,
+                mCmi.configureRandomizedMacAddress(config));
+    }
+
+    /**
+     * Verifies that when
+     * 1. the config has a MAC address that is different from the current MAC address and
+     * 2. the MAC address is set successfully.
+     *
+     * Then configureRandomizedMacAddress returns SUCCESS
+     */
+    @Test
+    public void testConfigureRandomizedMacAddress_Success() throws Exception {
+        WifiConfiguration config = new WifiConfiguration();
+        config.setRandomizedMacAddress(TEST_LOCAL_MAC_ADDRESS);
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_GLOBAL_MAC_ADDRESS.toString());
+        when(mWifiNative.setStaMacAddress(eq(WIFI_IFACE_NAME), any())).thenReturn(true);
+        assertEquals(ClientModeImpl.SetMacAddressStatus.SUCCESS,
+                mCmi.configureRandomizedMacAddress(config));
+    }
+
+    /**
+     * Verifies that when
+     * 1. the config has a MAC address that is different from the current MAC address and
+     * 2. the MAC address is not set successfully.
+     *
+     * Then configureRandomizedMacAddress returns FAILED_TO_SET_MAC_ADDRESS.
+     */
+    @Test
+    public void testConfigureRandomizedMacAddress_FailedToSet() throws Exception {
+        WifiConfiguration config = new WifiConfiguration();
+        config.setRandomizedMacAddress(TEST_LOCAL_MAC_ADDRESS);
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_GLOBAL_MAC_ADDRESS.toString());
+        when(mWifiNative.setStaMacAddress(eq(WIFI_IFACE_NAME), any())).thenReturn(false);
+        assertEquals(ClientModeImpl.SetMacAddressStatus.FAILED_TO_SET_MAC_ADDRESS,
+                mCmi.configureRandomizedMacAddress(config));
+    }
+
+    /**
+     * Verifies that setCurrentMacToFactoryMac returns FAILED_TO_GET_FACTORY_MAC_ADDRESS when the
+     * factory MAC address is not available.
+     */
+    @Test
+    public void testSetCurrentMacToFactoryMac_FailedToGetFactoryMac() throws Exception {
+        when(mWifiGlobals.isSaveFactoryMacToConfigStoreEnabled()).thenReturn(false);
+        when(mWifiNative.getStaFactoryMacAddress(WIFI_IFACE_NAME)).thenReturn(null);
+        WifiConfiguration config = new WifiConfiguration();
+        assertEquals(ClientModeImpl.SetMacAddressStatus.FAILED_TO_GET_FACTORY_MAC_ADDRESS,
+                mCmi.setCurrentMacToFactoryMac(config));
+    }
+
+    /**
+     * Verifies that setCurrentMacToFactoryMac returns MAC_ADDRESS_ALREADY_SET when the factory MAC
+     * address is already set.
+     */
+    @Test
+    public void testSetCurrentMacToFactoryMac_SuccessAlreadySet() throws Exception {
+        when(mWifiGlobals.isSaveFactoryMacToConfigStoreEnabled()).thenReturn(false);
+        when(mWifiNative.getStaFactoryMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_GLOBAL_MAC_ADDRESS);
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_GLOBAL_MAC_ADDRESS.toString());
+        WifiConfiguration config = new WifiConfiguration();
+        assertEquals(ClientModeImpl.SetMacAddressStatus.MAC_ADDRESS_ALREADY_SET,
+                mCmi.setCurrentMacToFactoryMac(config));
+    }
+
+    /**
+     * Verifies that when
+     * 1. the factory MAC address is different from the current MAC address and
+     * 2. the MAC address is set successfully to the factory MAC address.
+     *
+     * Then setCurrentMacToFactoryMac returns SUCCESS.
+     */
+    @Test
+    public void testSetCurrentMacToFactoryMac_Success() throws Exception {
+        when(mWifiGlobals.isSaveFactoryMacToConfigStoreEnabled()).thenReturn(false);
+        when(mWifiNative.getStaFactoryMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_GLOBAL_MAC_ADDRESS);
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_LOCAL_MAC_ADDRESS.toString());
+        when(mWifiNative.setStaMacAddress(eq(WIFI_IFACE_NAME), any())).thenReturn(true);
+        WifiConfiguration config = new WifiConfiguration();
+        assertEquals(ClientModeImpl.SetMacAddressStatus.SUCCESS,
+                mCmi.setCurrentMacToFactoryMac(config));
+    }
+
+    /**
+     * Verifies that when
+     * 1. the factory MAC address is different from the current MAC address and
+     * 2. the MAC address is not set successfully.
+     *
+     * Then setCurrentMacToFactoryMac returns FAILED_TO_SET_MAC_ADDRESS.
+     */
+    @Test
+    public void testSetCurrentMacToFactoryMac_FailedToSet() throws Exception {
+        when(mWifiGlobals.isSaveFactoryMacToConfigStoreEnabled()).thenReturn(false);
+        when(mWifiNative.getStaFactoryMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_GLOBAL_MAC_ADDRESS);
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_LOCAL_MAC_ADDRESS.toString());
+        when(mWifiNative.setStaMacAddress(eq(WIFI_IFACE_NAME), any())).thenReturn(false);
+        WifiConfiguration config = new WifiConfiguration();
+        assertEquals(ClientModeImpl.SetMacAddressStatus.FAILED_TO_SET_MAC_ADDRESS,
+                mCmi.setCurrentMacToFactoryMac(config));
+    }
+
+    /**
+     * Verifies that when
+     * 1. the config has a MAC address that is different from the current MAC address and
+     * 2. the MAC address is set successfully.
+     *
+     * Then setMacAddressBasedOnWifiConfigurationStatus returns SUCCESS.
+     */
+    @Test
+    public void testSetMacAddressBasedOnWifiConfigurationStatus_RandomizationAuto_Success()
+            throws Exception {
+        initializeAndAddNetworkAndVerifySuccess();
+        clearInvocations(mWifiNative, mSettingsConfigStore, mWifiConfigManager);
+
+        WifiConfiguration config = new WifiConfiguration();
+        config.SSID = TEST_SSID;
+        config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_AUTO;
+        config.setRandomizedMacAddress(TEST_LOCAL_MAC_ADDRESS);
+
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_GLOBAL_MAC_ADDRESS.toString());
+        when(mWifiNative.setStaMacAddress(eq(WIFI_IFACE_NAME), any())).thenReturn(true);
+
+        assertEquals(ClientModeImpl.SetMacAddressStatus.SUCCESS,
+                mCmi.setMacAddressBasedOnWifiConfigurationStatus(config));
+    }
+
+    /**
+     * Verifies that when
+     * 1. the config has a MAC address that is different from the current MAC address and
+     * 2. the MAC address is not set successfully.
+     *
+     * Then setMacAddressBasedOnWifiConfigurationStatus returns FAILED_TO_SET_MAC_ADDRESS.
+     */
+    @Test
+    public void testSetMacAddressBasedOnWifiConfigurationStatus_RandomizationAuto_Failed()
+            throws Exception {
+        initializeAndAddNetworkAndVerifySuccess();
+        clearInvocations(mWifiNative, mSettingsConfigStore, mWifiConfigManager);
+
+        WifiConfiguration config = new WifiConfiguration();
+        config.SSID = TEST_SSID;
+        config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_AUTO;
+        config.setRandomizedMacAddress(TEST_LOCAL_MAC_ADDRESS);
+
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_GLOBAL_MAC_ADDRESS.toString());
+        when(mWifiNative.setStaMacAddress(eq(WIFI_IFACE_NAME), any())).thenReturn(false);
+
+        assertEquals(ClientModeImpl.SetMacAddressStatus.FAILED_TO_SET_MAC_ADDRESS,
+                mCmi.setMacAddressBasedOnWifiConfigurationStatus(config));
+    }
+
+    /**
+     * Verifies that setMacAddressBasedOnWifiConfigurationStatus returns MAC_ADDRESS_ALREADY_SET
+     * when the config has a MAC address that is the same as the current MAC address.
+     */
+    @Test
+    public void testSetMacAddressBasedOnWifiConfigurationStatus_RandomizationAuto_AlreadySet()
+            throws Exception {
+        initializeAndAddNetworkAndVerifySuccess();
+        clearInvocations(mWifiNative, mSettingsConfigStore, mWifiConfigManager);
+
+        WifiConfiguration config = new WifiConfiguration();
+        config.SSID = TEST_SSID;
+        config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_AUTO;
+        config.setRandomizedMacAddress(TEST_LOCAL_MAC_ADDRESS);
+
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_LOCAL_MAC_ADDRESS.toString());
+
+        assertEquals(ClientModeImpl.SetMacAddressStatus.MAC_ADDRESS_ALREADY_SET,
+                mCmi.setMacAddressBasedOnWifiConfigurationStatus(config));
+    }
+
+    /**
+     * Verifies that when
+     * 1. the config has a MAC address that is different from the current MAC address and
+     * 2. MAC randomization is AUTO for this SSID.
+     * 3. the MAC address is not set successfully and
+     * 4. MAC randomization is forced disabled.
+     *
+     * Then setMacAddressBasedOnWifiConfigurationStatus returns FAILED_TO_SET_MAC_ADDRESS.
+     */
+    @Test
+    public void testSetMacAddressBasedOnWifiConfigurationStatus_Auto_ForceDisabled_Failed()
+            throws Exception {
+        initializeAndAddNetworkAndVerifySuccess();
+        clearInvocations(mWifiNative, mSettingsConfigStore, mWifiConfigManager);
+
+        WifiConfiguration config = new WifiConfiguration();
+        config.SSID = TEST_SSID;
+        config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_AUTO;
+        config.setRandomizedMacAddress(TEST_LOCAL_MAC_ADDRESS);
+        config.getNetworkSelectionStatus().setCandidateSecurityParams(
+                SecurityParams.createSecurityParamsBySecurityType(
+                        WifiConfiguration.SECURITY_TYPE_OPEN));
+        mResources.setStringArray(R.array.config_wifiForceDisableMacRandomizationSsidList,
+                new String[]{config.SSID});
+
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_LOCAL_MAC_ADDRESS.toString());
+        when(mWifiNative.getStaFactoryMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_GLOBAL_MAC_ADDRESS);
+        when(mWifiNative.setStaMacAddress(eq(WIFI_IFACE_NAME), any())).thenReturn(false);
+
+        assertEquals(ClientModeImpl.SetMacAddressStatus.FAILED_TO_SET_MAC_ADDRESS,
+                mCmi.setMacAddressBasedOnWifiConfigurationStatus(config));
+
+        // Verify setCurrentMacToFactoryMac logic is executed
+        verify(mSettingsConfigStore).get(WIFI_STA_FACTORY_MAC_ADDRESS);
+        verify(mWifiConfigManager, never()).getRandomizedMacAndUpdateIfNeeded(any(), anyBoolean());
+        // Verify macRandomizationSetting is updated
+        assertEquals(WifiConfiguration.RANDOMIZATION_NONE, config.macRandomizationSetting);
+        verify(mWifiConfigManager).addOrUpdateNetwork(config, Process.SYSTEM_UID);
+    }
+
+    /**
+     * Verifies that when
+     * 1. MAC randomization is disabled for this SSID and
+     * 2. the MAC address is set successfully.
+     *
+     * Then setMacAddressBasedOnWifiConfigurationStatus returns SUCCESS.
+     */
+    @Test
+    public void testSetMacAddressBasedOnWifiConfigurationStatus_RandomizationNone_Success()
+            throws Exception {
+        initializeAndAddNetworkAndVerifySuccess();
+        clearInvocations(mWifiNative, mSettingsConfigStore, mWifiConfigManager);
+
+        WifiConfiguration config = new WifiConfiguration();
+        config.SSID = TEST_SSID;
+        config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_NONE;
+
+        when(mWifiGlobals.isSaveFactoryMacToConfigStoreEnabled()).thenReturn(false);
+        when(mWifiNative.getStaFactoryMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_GLOBAL_MAC_ADDRESS);
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_LOCAL_MAC_ADDRESS.toString());
+        when(mWifiNative.setStaMacAddress(eq(WIFI_IFACE_NAME), any())).thenReturn(true);
+
+        assertEquals(ClientModeImpl.SetMacAddressStatus.SUCCESS,
+                mCmi.setMacAddressBasedOnWifiConfigurationStatus(config));
+    }
+
+    /**
+     * Verifies that when
+     * 1. MAC randomization is disabled for this SSID and
+     * 2. the MAC address is not set successfully.
+     *
+     * Then setMacAddressBasedOnWifiConfigurationStatus returns FAILED_TO_SET_MAC_ADDRESS.
+     */
+    @Test
+    public void testSetMacAddressBasedOnWifiConfigurationStatus_RandomizationNone_Failed()
+            throws Exception {
+        initializeAndAddNetworkAndVerifySuccess();
+        clearInvocations(mWifiNative, mSettingsConfigStore, mWifiConfigManager);
+
+        WifiConfiguration config = new WifiConfiguration();
+        config.SSID = TEST_SSID;
+        config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_NONE;
+
+        when(mWifiGlobals.isSaveFactoryMacToConfigStoreEnabled()).thenReturn(false);
+        when(mWifiNative.getStaFactoryMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_GLOBAL_MAC_ADDRESS);
+        when(mWifiNative.getMacAddress(WIFI_IFACE_NAME))
+                .thenReturn(TEST_LOCAL_MAC_ADDRESS.toString());
+        when(mWifiNative.setStaMacAddress(eq(WIFI_IFACE_NAME), any())).thenReturn(false);
+
+        assertEquals(ClientModeImpl.SetMacAddressStatus.FAILED_TO_SET_MAC_ADDRESS,
+                mCmi.setMacAddressBasedOnWifiConfigurationStatus(config));
     }
 
     /**
@@ -4970,6 +5654,22 @@ public class ClientModeImplTest extends WifiBaseTest {
                 eq(WifiBlocklistMonitor.REASON_NONLOCAL_DISCONNECT_CONNECTING), anyInt());
         verify(mWifiConfigManager, never()).updateNetworkSelectionStatus(anyInt(),
                 eq(WifiConfiguration.NetworkSelectionStatus.DISABLED_CONSECUTIVE_FAILURES));
+    }
+
+    /**
+     * Verify that updateCurrentConnectionInfo() is called before the network state change broadcast
+     * is sent when a network disconnection event is received.
+     */
+    @Test
+    public void testUpdateCurrentConnectionInfoBeforeBroadcastOnDisconnect() throws Exception {
+        connect();
+        clearInvocations(mActiveModeWarden, mBroadcastQueue);
+        InOrder inOrder = inOrder(mActiveModeWarden, mBroadcastQueue);
+        mCmi.sendMessage(WifiMonitor.NETWORK_DISCONNECTION_EVENT,
+                new DisconnectEventInfo(mConnectedNetwork.SSID, TEST_BSSID_STR, 0, false));
+        mLooper.dispatchAll();
+        inOrder.verify(mActiveModeWarden).updateCurrentConnectionInfo();
+        inOrder.verify(mBroadcastQueue).queueOrSendBroadcast(any(), any());
     }
 
     private void triggerConnectionWithConsecutiveFailure() throws Exception {
@@ -6374,7 +7074,7 @@ public class ClientModeImplTest extends WifiBaseTest {
         mCmi.sendMessage(ClientModeImpl.CMD_RSSI_POLL, 1);
         mLooper.dispatchAll();
         verify(mWifiDataStall).checkDataStallAndThroughputSufficiency(WIFI_IFACE_NAME,
-                mConnectionCapabilities, oldLLStats, newLLStats, mWifiInfo, TEST_TX_BYTES,
+                mConnectionCapabilities, newLLStats, mWifiInfo, TEST_TX_BYTES,
                 TEST_RX_BYTES);
         verify(mWifiMetrics).incrementWifiLinkLayerUsageStats(WIFI_IFACE_NAME, newLLStats);
     }
@@ -6395,14 +7095,14 @@ public class ClientModeImplTest extends WifiBaseTest {
         WifiLinkLayerStats stats = new WifiLinkLayerStats();
         when(mWifiNative.getWifiLinkLayerStats(any())).thenReturn(stats);
         when(mWifiDataStall.checkDataStallAndThroughputSufficiency(any(),
-                any(), any(), any(), any(), anyLong(), anyLong()))
+                any(), any(), any(), anyLong(), anyLong()))
                 .thenReturn(WifiIsUnusableEvent.TYPE_UNKNOWN);
         mCmi.sendMessage(ClientModeImpl.CMD_RSSI_POLL, 1);
         mLooper.dispatchAll();
         verify(mWifiMetrics).buildStatsEntry(any(), any(), eq(stats), eq(false),
                 anyInt());
 
-        when(mWifiDataStall.checkDataStallAndThroughputSufficiency(any(), any(), any(), any(),
+        when(mWifiDataStall.checkDataStallAndThroughputSufficiency(any(), any(), any(),
                 any(), anyLong(), anyLong()))
                 .thenReturn(WifiIsUnusableEvent.TYPE_DATA_STALL_BAD_TX);
         when(mClock.getElapsedSinceBootMillis()).thenReturn(10L);
@@ -6708,7 +7408,6 @@ public class ClientModeImplTest extends WifiBaseTest {
      */
     @Test
     public void verifyWifiInfoGetNetworkSpecifierPackageName() throws Exception {
-        when(com.android.wifi.flags.Flags.localOnlyDisconnectReason()).thenReturn(true);
         mConnectedNetwork.fromWifiNetworkSpecifier = true;
         mConnectedNetwork.ephemeral = true;
         mConnectedNetwork.trusted = true;
@@ -6908,6 +7607,45 @@ public class ClientModeImplTest extends WifiBaseTest {
 
         verify(mWifiNative).removeNetworkCachedData(FRAMEWORK_NETWORK_ID);
         verify(mWifiNative).disconnect(WIFI_IFACE_NAME);
+    }
+
+    /**
+     * Verifies that when onNetworkRemoved is triggered for the old network while a new connection
+     * is in progress, we do NOT trigger a disconnect.
+     */
+    @Test
+    public void testOnNetworkRemovedWhileConnectingToAnotherNetwork() throws Exception {
+        // Connect to network A (mConnectedNetwork)
+        connect();
+
+        // Start connection to network B
+        WifiConfiguration configB = WifiConfigurationTestUtil.createOpenNetwork("\"SSID_B\"");
+        configB.networkId = FRAMEWORK_NETWORK_ID + 1;
+
+        when(mWifiConfigManager.getConfiguredNetwork(eq(configB.networkId)))
+                .thenReturn(configB);
+        when(mWifiConfigManager.getConfiguredNetworkWithoutMasking(
+                eq(configB.networkId))).thenReturn(configB);
+
+        mCmi.connectNetwork(
+                new NetworkUpdateResult(configB.networkId),
+                new ActionListenerWrapper(mock(IActionListener.class)),
+                Binder.getCallingUid(), OP_PACKAGE_NAME, mAttributionTagForConnect);
+        mLooper.dispatchAll();
+
+        // Verify we are connecting to B
+        assertEquals(configB.networkId, mCmi.getConnectingWifiConfiguration().networkId);
+
+        // Trigger onNetworkRemoved for network A
+        for (WifiConfigManager.OnNetworkUpdateListener listener : mConfigUpdateListenerCaptor
+                .getAllValues()) {
+            listener.onNetworkRemoved(mConnectedNetwork);
+        }
+        mLooper.dispatchAll();
+
+        // Verify that we did NOT trigger disconnect
+        verify(mWifiNative).removeNetworkCachedData(mConnectedNetwork.networkId);
+        verify(mWifiNative, never()).disconnect(any());
     }
 
     /**
@@ -7708,10 +8446,10 @@ public class ClientModeImplTest extends WifiBaseTest {
     public void testNetworkCachedDataIsClearedIf4WayHandshakeFailure() throws Exception {
         when(mWifiScoreCard.detectAbnormalDisconnection(any()))
                 .thenReturn(WifiHealthMonitor.REASON_SHORT_CONNECTION_NONLOCAL);
-        InOrder inOrderWifiLockManager = inOrder(mWifiLockManager);
+        InOrder inOrderWifiDeviceStateChangeManager = inOrder(mWifiDeviceStateChangeManager);
         connect();
-        inOrderWifiLockManager.verify(mWifiLockManager)
-                .updateWifiClientConnected(mClientModeManager, true);
+        inOrderWifiDeviceStateChangeManager.verify(mWifiDeviceStateChangeManager)
+                .handleStaConnectionStateChanged(true, sFreq);
 
         // got 4WAY_HANDSHAKE_TIMEOUT
         DisconnectEventInfo disconnectEventInfo =
@@ -7761,7 +8499,6 @@ public class ClientModeImplTest extends WifiBaseTest {
 
     @Test
     public void testConnectToDifferentNetworkWithUidShowsDialogForUser() throws Exception {
-        when(com.android.wifi.flags.Flags.localOnlyDisconnectReason()).thenReturn(true);
         connect();
         verify(mWifiNative).connectToNetwork(eq(WIFI_IFACE_NAME), any());
 
@@ -7826,7 +8563,6 @@ public class ClientModeImplTest extends WifiBaseTest {
 
     @Test
     public void testDisconnectWithUidShowsDialogForUser() throws Exception {
-        when(com.android.wifi.flags.Flags.localOnlyDisconnectReason()).thenReturn(true);
         connect();
 
         when(mWifiNetworkFactory.isConnectedToConfig(any())).thenReturn(true);
@@ -7876,7 +8612,6 @@ public class ClientModeImplTest extends WifiBaseTest {
 
     @Test
     public void testDisconnectWithUidNoDialogForApp() throws Exception {
-        when(com.android.wifi.flags.Flags.localOnlyDisconnectReason()).thenReturn(true);
         connect();
 
         when(mWifiNetworkFactory.isConnectedToConfig(any())).thenReturn(true);
@@ -7904,8 +8639,7 @@ public class ClientModeImplTest extends WifiBaseTest {
     }
 
     @Test
-    public void verifyDisconnectWithUid_FlagEnabled() {
-        when(com.android.wifi.flags.Flags.localOnlyDisconnectReason()).thenReturn(true);
+    public void verifyDisconnectWithUid() {
         // test user triggered disconnect
         when(mWifiPermissionsUtil.checkNetworkSettingsPermission(TEST_UID)).thenReturn(true);
         when(mWifiNetworkFactory.isConnectedToConfig(any())).thenReturn(true);
@@ -7919,23 +8653,6 @@ public class ClientModeImplTest extends WifiBaseTest {
         mCmi.disconnect(TEST_UID);
         verify(mWifiNetworkFactory).onDisconnectionExpected(
                 WifiManager.STATUS_LOCAL_ONLY_DISCONNECTION_DISCONNECT_API, false);
-    }
-
-    @Test
-    public void verifyDisconnectWithUid_FlagDisabled() {
-        when(com.android.wifi.flags.Flags.localOnlyDisconnectReason()).thenReturn(false);
-        // test user triggered disconnect; should not trigger onDisconnectionExpected since flag
-        // is disabled
-        when(mWifiPermissionsUtil.checkNetworkSettingsPermission(TEST_UID)).thenReturn(true);
-        when(mWifiNetworkFactory.isConnectedToConfig(any())).thenReturn(true);
-        mCmi.disconnect(TEST_UID);
-        verify(mWifiNetworkFactory, never()).onDisconnectionExpected(anyInt(), anyBoolean());
-
-        // test non user triggered disconnect; should not trigger onDisconnectionExpected since
-        // flag is disabled
-        when(mWifiPermissionsUtil.checkNetworkSettingsPermission(TEST_UID)).thenReturn(false);
-        mCmi.disconnect(TEST_UID);
-        verify(mWifiNetworkFactory, never()).onDisconnectionExpected(anyInt(), anyBoolean());
     }
 
     @Test
@@ -8240,6 +8957,21 @@ public class ClientModeImplTest extends WifiBaseTest {
         ReachabilityLossInfoParcelable lossInfo =
                 new ReachabilityLossInfoParcelable("", ReachabilityLossReason.ROAM);
         mIpClientCallback.onReachabilityFailure(lossInfo);
+        mLooper.dispatchAll();
+        verify(mWifiNetworkAgent).unregisterAfterReplacement(anyInt());
+        verify(mWifiNative, never()).disconnect(WIFI_IFACE_NAME);
+        assertEquals("L3ProvisioningState", getCurrentState().getName());
+    }
+
+    @Test
+    public void testPreEvaluationPassedRetriggersL3() throws Exception {
+        assumeTrue(SdkLevel.isAtLeastT());
+        connect();
+        expectRegisterNetworkAgent((agentConfig) -> { }, (cap) -> { });
+        reset(mWifiNetworkAgent);
+
+        // Trigger pre-evaluation passed and ensure we do not trigger a disconnect.
+        mCmi.sendMessage(ClientModeImpl.CMD_PRE_EVALUATION_PASSED);
         mLooper.dispatchAll();
         verify(mWifiNetworkAgent).unregisterAfterReplacement(anyInt());
         verify(mWifiNative, never()).disconnect(WIFI_IFACE_NAME);
@@ -9560,7 +10292,7 @@ public class ClientModeImplTest extends WifiBaseTest {
         mLooper.dispatchAll();
         verify(mWifiNative).getWifiLinkLayerStats(WIFI_IFACE_NAME);
         verify(mWifiDataStall).checkDataStallAndThroughputSufficiency(WIFI_IFACE_NAME,
-                mConnectionCapabilities, null, oldLLStats, mWifiInfo, TEST_TX_BYTES, TEST_RX_BYTES);
+                mConnectionCapabilities, oldLLStats, mWifiInfo, TEST_TX_BYTES, TEST_RX_BYTES);
         verify(mWifiMetrics).incrementWifiLinkLayerUsageStats(WIFI_IFACE_NAME, oldLLStats);
 
         WifiLinkLayerStats newLLStats = new WifiLinkLayerStats();
@@ -9570,7 +10302,7 @@ public class ClientModeImplTest extends WifiBaseTest {
         verify(mWifiNative, times(2)).getWifiLinkLayerStats(WIFI_IFACE_NAME);
 
         verify(mWifiDataStall).checkDataStallAndThroughputSufficiency(WIFI_IFACE_NAME,
-                mConnectionCapabilities, oldLLStats, newLLStats, mWifiInfo, TEST_TX_BYTES,
+                mConnectionCapabilities, newLLStats, mWifiInfo, TEST_TX_BYTES,
                 TEST_RX_BYTES);
         verify(mWifiMetrics).incrementWifiLinkLayerUsageStats(WIFI_IFACE_NAME, newLLStats);
 
@@ -9637,7 +10369,7 @@ public class ClientModeImplTest extends WifiBaseTest {
         mLooper.dispatchAll();
         verify(mWifiNative).getWifiLinkLayerStats(WIFI_IFACE_NAME);
         verify(mWifiDataStall).checkDataStallAndThroughputSufficiency(WIFI_IFACE_NAME,
-                mConnectionCapabilities, null, oldLLStats, mWifiInfo, TEST_TX_BYTES, TEST_RX_BYTES);
+                mConnectionCapabilities, oldLLStats, mWifiInfo, TEST_TX_BYTES, TEST_RX_BYTES);
         verify(mWifiMetrics).incrementWifiLinkLayerUsageStats(WIFI_IFACE_NAME, oldLLStats);
     }
 
@@ -9656,7 +10388,7 @@ public class ClientModeImplTest extends WifiBaseTest {
         mLooper.dispatchAll();
         verify(mWifiNative).getWifiLinkLayerStats(WIFI_IFACE_NAME);
         verify(mWifiDataStall).checkDataStallAndThroughputSufficiency(WIFI_IFACE_NAME,
-                mConnectionCapabilities, null, oldLLStats, mWifiInfo, TEST_TX_BYTES, TEST_RX_BYTES);
+                mConnectionCapabilities, oldLLStats, mWifiInfo, TEST_TX_BYTES, TEST_RX_BYTES);
         verify(mWifiMetrics).incrementWifiLinkLayerUsageStats(WIFI_IFACE_NAME, oldLLStats);
 
         // Now invoke role change, that should stop rssi polling on the secondary.
@@ -9685,7 +10417,7 @@ public class ClientModeImplTest extends WifiBaseTest {
         mLooper.dispatchAll();
         verify(mWifiNative, never()).getWifiLinkLayerStats(any());
         verify(mWifiDataStall).checkDataStallAndThroughputSufficiency(WIFI_IFACE_NAME,
-                mConnectionCapabilities, null, null, mWifiInfo, TEST_TX_BYTES, TEST_RX_BYTES);
+                mConnectionCapabilities, null, mWifiInfo, TEST_TX_BYTES, TEST_RX_BYTES);
         verify(mWifiMetrics).incrementWifiLinkLayerUsageStats(WIFI_IFACE_NAME, null);
     }
 
@@ -10643,16 +11375,20 @@ public class ClientModeImplTest extends WifiBaseTest {
         validateSuccessfulConnectSequence(config);
     }
 
-    private void setConnectionMloLinksInfo() {
+    private void setConnectionMloLinksInfo(int numLinks, int[] frequencies,
+            MacAddress[] linkMacAddresses) {
         mConnectionCapabilities.wifiStandard = ScanResult.WIFI_STANDARD_11BE;
         WifiNative.ConnectionMloLinksInfo info = new WifiNative.ConnectionMloLinksInfo();
-        info.links = new WifiNative.ConnectionMloLink[2];
-        info.links[0] = new WifiNative.ConnectionMloLink(TEST_MLO_LINK_ID, TEST_MLO_LINK_ADDR,
-                TEST_AP_MLD_MAC_ADDRESS, Byte.MIN_VALUE, Byte.MAX_VALUE, 5160,
-                ScanResult.CHANNEL_WIDTH_20MHZ, 2, 2);
-        info.links[1] = new WifiNative.ConnectionMloLink(TEST_MLO_LINK_ID_1, TEST_MLO_LINK_ADDR_1,
-                TEST_AP_MLD_MAC_ADDRESS, Byte.MAX_VALUE, Byte.MIN_VALUE, 2437,
-                ScanResult.CHANNEL_WIDTH_20MHZ, 2, 2);
+        info.links = new WifiNative.ConnectionMloLink[numLinks];
+        for (int i = 0; i < numLinks; i++) {
+            info.links[i] = new WifiNative.ConnectionMloLink(
+                    TEST_MLO_LINK_ID + i, // Ensure unique link IDs
+                    linkMacAddresses[i
+                            % linkMacAddresses.length], // Cycle through provided MAC addresses
+                    TEST_AP_MLD_MAC_ADDRESS, Byte.MIN_VALUE, Byte.MAX_VALUE,
+                    frequencies[i % frequencies.length], // Cycle through provided frequencies
+                    ScanResult.CHANNEL_WIDTH_20MHZ, 2, 2);
+        }
         when(mWifiNative.getConnectionMloLinksInfo(WIFI_IFACE_NAME)).thenReturn(info);
     }
 
@@ -10770,7 +11506,8 @@ public class ClientModeImplTest extends WifiBaseTest {
 
         connect();
         setScanResultWithMloInfo();
-        setConnectionMloLinksInfo();
+        setConnectionMloLinksInfo(2, new int[]{2437, 5180},
+                new MacAddress[]{TEST_MLO_LINK_ADDR, TEST_MLO_LINK_ADDR_1});
         mLooper.dispatchAll();
 
         // Association
@@ -10829,7 +11566,8 @@ public class ClientModeImplTest extends WifiBaseTest {
         // Initialize
         connect();
         setScanResultWithMloInfo();
-        setConnectionMloLinksInfo();
+        setConnectionMloLinksInfo(2, new int[]{2437, 5180},
+                new MacAddress[]{TEST_MLO_LINK_ADDR, TEST_MLO_LINK_ADDR_1});
         mLooper.dispatchAll();
 
         // Association
@@ -10887,7 +11625,8 @@ public class ClientModeImplTest extends WifiBaseTest {
         // Initialize
         connect();
         setScanResultWithMloInfo();
-        setConnectionMloLinksInfo();
+        setConnectionMloLinksInfo(2, new int[]{2437, 5180},
+                new MacAddress[]{TEST_MLO_LINK_ADDR, TEST_MLO_LINK_ADDR_1});
         mLooper.dispatchAll();
 
         // Association
@@ -11447,6 +12186,8 @@ public class ClientModeImplTest extends WifiBaseTest {
         mCmi.sendMessage(WifiMonitor.BSS_FREQUENCY_CHANGED_EVENT, sFreq1);
         mLooper.dispatchAll();
         assertEquals(sFreq1, mWifiInfo.getFrequency());
+        verify(mWifiConfigManager).updateConnectedNetworkFrequency(
+                eq(mWifiInfo.getNetworkId()), eq(sFreq1));
     }
 
     /**
@@ -11917,6 +12658,8 @@ public class ClientModeImplTest extends WifiBaseTest {
                 new NetworkConnectionEventInfo(0, TEST_WIFI_SSID, TEST_BSSID_STR, false, null));
         mLooper.dispatchAll();
         verify(mWifiMetrics).onRoamComplete(eq(WIFI_IFACE_NAME));
+        verify(mWifiBlocklistMonitor, times(2)).noteL2ConnectionEstablished(eq(TEST_BSSID_STR),
+                eq(mConnectedNetwork.SSID));
     }
 
     /**
@@ -11978,35 +12721,43 @@ public class ClientModeImplTest extends WifiBaseTest {
     @Test
     public void testConnectivityDiagnosticsCallbackForPrimary() throws Exception {
         when(mClientModeManager.getRole()).thenReturn(ROLE_CLIENT_PRIMARY);
-        when(com.android.wifi.flags.Flags.feedMoreDataToExternalScorer()).thenReturn(true);
         connect();
 
+        assertNotNull(mCmi.mConnectivityDiagnosticsCallback);
+        ConnectivityDiagnosticsCallback cb = mCmi.mConnectivityDiagnosticsCallback;
         verify(mConnectivityDiagnosticsManager)
-                .registerConnectivityDiagnosticsCallback(any(), any(), any());
+                .registerConnectivityDiagnosticsCallback(any(), any(), eq(cb));
 
         mCmi.disconnect();
         mLooper.dispatchAll();
-        mCmi.sendMessage(WifiMonitor.SUPPLICANT_STATE_CHANGE_EVENT, 0, 0,
-                new StateChangeResult(0, WifiSsid.fromUtf8Text(mConnectedNetwork.SSID),
-                        TEST_BSSID_STR, sFreq, SupplicantState.DISCONNECTED));
+        mCmi.sendMessage(
+                WifiMonitor.SUPPLICANT_STATE_CHANGE_EVENT,
+                0,
+                0,
+                new StateChangeResult(
+                        0,
+                        WifiSsid.fromUtf8Text(mConnectedNetwork.SSID),
+                        TEST_BSSID_STR,
+                        sFreq,
+                        SupplicantState.DISCONNECTED));
         mLooper.dispatchAll();
 
-        verify(mConnectivityDiagnosticsManager).unregisterConnectivityDiagnosticsCallback(any());
+        verify(mConnectivityDiagnosticsManager).unregisterConnectivityDiagnosticsCallback(eq(cb));
         assertNull(mCmi.mConnectivityDiagnosticsCallback);
     }
 
-    /**
-     * Verify that ConnectivityDiagnosticsCallback is not registered and unregistered for primary
-     * role when the flag is disabled.
-     */
+    /** Verify that ConnectivityDiagnosticsCallback is unregistered if primary has changed. */
     @Test
-    public void testConnectivityDiagnosticsCallbackForPrimaryWithoutFlag() throws Exception {
+    public void testConnectivityDiagnosticsCallbackWhenRoleChanges() throws Exception {
         when(mClientModeManager.getRole()).thenReturn(ROLE_CLIENT_PRIMARY);
-        when(com.android.wifi.flags.Flags.feedMoreDataToExternalScorer()).thenReturn(false);
         connect();
 
-        verify(mConnectivityDiagnosticsManager, never())
-                .registerConnectivityDiagnosticsCallback(any(), any(), any());
+        assertNotNull(mCmi.mConnectivityDiagnosticsCallback);
+        ConnectivityDiagnosticsCallback cb = mCmi.mConnectivityDiagnosticsCallback;
+        verify(mConnectivityDiagnosticsManager)
+                .registerConnectivityDiagnosticsCallback(any(), any(), eq(cb));
+
+        when(mClientModeManager.getRole()).thenReturn(ROLE_CLIENT_SECONDARY_TRANSIENT);
 
         mCmi.disconnect();
         mLooper.dispatchAll();
@@ -12015,8 +12766,8 @@ public class ClientModeImplTest extends WifiBaseTest {
                         TEST_BSSID_STR, sFreq, SupplicantState.DISCONNECTED));
         mLooper.dispatchAll();
 
-        verify(mConnectivityDiagnosticsManager, never())
-                .unregisterConnectivityDiagnosticsCallback(any());
+        verify(mConnectivityDiagnosticsManager).unregisterConnectivityDiagnosticsCallback(eq(cb));
+        assertNull(mCmi.mConnectivityDiagnosticsCallback);
     }
 
     /**
@@ -12026,9 +12777,9 @@ public class ClientModeImplTest extends WifiBaseTest {
     @Test
     public void testConnectivityDiagnosticsCallbackForSecondary() throws Exception {
         when(mClientModeManager.getRole()).thenReturn(ROLE_CLIENT_SECONDARY_LONG_LIVED);
-        when(com.android.wifi.flags.Flags.feedMoreDataToExternalScorer()).thenReturn(true);
         connect();
 
+        assertNull(mCmi.mConnectivityDiagnosticsCallback);
         verify(mConnectivityDiagnosticsManager, never())
                 .registerConnectivityDiagnosticsCallback(any(), any(), any());
 
@@ -12046,7 +12797,6 @@ public class ClientModeImplTest extends WifiBaseTest {
     @Test
     public void testConnectivityDiagnosticsManagerIsNull() throws Exception {
         when(mClientModeManager.getRole()).thenReturn(ROLE_CLIENT_PRIMARY);
-        when(com.android.wifi.flags.Flags.feedMoreDataToExternalScorer()).thenReturn(true);
         when(mContext.getSystemService(ConnectivityDiagnosticsManager.class)).thenReturn(null);
 
         connect();
@@ -12060,11 +12810,12 @@ public class ClientModeImplTest extends WifiBaseTest {
     @Test
     public void testOnDataStallSuspected() throws Exception {
         when(mClientModeManager.getRole()).thenReturn(ROLE_CLIENT_PRIMARY);
-        when(com.android.wifi.flags.Flags.feedMoreDataToExternalScorer()).thenReturn(true);
         connect();
-        verify(mConnectivityDiagnosticsManager)
-                .registerConnectivityDiagnosticsCallback(any(), any(), any());
+
         assertNotNull(mCmi.mConnectivityDiagnosticsCallback);
+        ConnectivityDiagnosticsCallback cb = mCmi.mConnectivityDiagnosticsCallback;
+        verify(mConnectivityDiagnosticsManager)
+                .registerConnectivityDiagnosticsCallback(any(), any(), eq(cb));
 
         ConnectivityDiagnosticsManager.DataStallReport mockReport =
                 mock(ConnectivityDiagnosticsManager.DataStallReport.class);
@@ -12076,13 +12827,11 @@ public class ClientModeImplTest extends WifiBaseTest {
     @Test
     public void testRegisterConnectivityDiagnosticsCallbackAgain() throws Exception {
         when(mClientModeManager.getRole()).thenReturn(ROLE_CLIENT_PRIMARY);
-        when(com.android.wifi.flags.Flags.feedMoreDataToExternalScorer()).thenReturn(true);
         connect();
         verify(mConnectivityDiagnosticsManager)
                 .registerConnectivityDiagnosticsCallback(any(), any(), any());
         assertNotNull(mCmi.mConnectivityDiagnosticsCallback);
 
-        //ClientModeImpl.L3ConnectedState state = new ClientModeImpl.L3ConnectedState(1);
         ClientModeImpl.L3ConnectedState state = mCmi.new L3ConnectedState(1);
         state.registerConnectivityDiagnosticsCallbackIfNeeded();
 
@@ -12100,5 +12849,450 @@ public class ClientModeImplTest extends WifiBaseTest {
         mCmi.getWifiLinkLayerStats();
 
         verify(mWifiPowerStatsManager).updateLatestLinkLayerStats(stats);
+    }
+
+    /**
+     * Verify that information elements are updated from ScanDetailCache if not found in
+     * ScanRequestProxy.
+     */
+    @Test
+    public void testInformationElementUpdateFromScanDetailCache() throws Exception {
+        triggerConnect();
+
+        // Clear ScanRequestProxy result
+        when(mScanRequestProxy.getScanResult(anyString())).thenReturn(null);
+
+        // Setup ScanDetailCache to have the result
+        when(mWifiConfigManager.getScanDetailCacheForNetwork(FRAMEWORK_NETWORK_ID))
+                .thenReturn(mScanDetailCache);
+        ScanResult scanResult = new ScanResult.Builder(WifiSsid.fromUtf8Text(SSID_NO_QUOTE),
+                TEST_BSSID_STR)
+                .setRssi(TEST_RSSI)
+                .setFrequency(sFreq)
+                .build();
+        ScanResult.InformationElement ie = createIE(ScanResult.InformationElement.EID_SSID,
+                SSID_NO_QUOTE.getBytes(StandardCharsets.UTF_8));
+        scanResult.informationElements = new ScanResult.InformationElement[]{ie};
+        when(mScanDetailCache.getScanResult(TEST_BSSID_STR)).thenReturn(scanResult);
+
+        // Trigger association
+        mCmi.sendMessage(WifiMonitor.SUPPLICANT_STATE_CHANGE_EVENT, 0, 0,
+                new StateChangeResult(0, TEST_WIFI_SSID, TEST_BSSID_STR, sFreq,
+                        SupplicantState.ASSOCIATED));
+        mLooper.dispatchAll();
+
+        // Verify information elements are updated from ScanDetailCache
+        assertEquals(Arrays.asList(scanResult.informationElements),
+                mWifiInfo.getInformationElements());
+    }
+
+    /**
+     * Verify that information elements are not overridden to null if not found in any cache.
+     */
+    @Test
+    public void testInformationElementNotOverriddenToNull() throws Exception {
+        // First, successfully connect with IEs
+        connect();
+        List<ScanResult.InformationElement> oldIes = mWifiInfo.getInformationElements();
+        assertNotNull(oldIes);
+
+        // Both caches now return null
+        when(mScanRequestProxy.getScanResult(anyString())).thenReturn(null);
+        when(mWifiConfigManager.getScanDetailCacheForNetwork(anyInt())).thenReturn(null);
+
+        // Trigger association again (e.g. roaming or re-association)
+        mCmi.sendMessage(WifiMonitor.SUPPLICANT_STATE_CHANGE_EVENT, 0, 0,
+                new StateChangeResult(0, TEST_WIFI_SSID, TEST_BSSID_STR, sFreq,
+                        SupplicantState.ASSOCIATED));
+        mLooper.dispatchAll();
+
+        // Verify information elements are NOT updated to null, they should keep the old value
+        assertEquals(oldIes, mWifiInfo.getInformationElements());
+    }
+
+    /**
+     * Verify that querySignalPoll triggers FAILURE with ERROR_NOT_CONNECTED
+     * when ClientModeImpl is in the DisconnectedState.
+     */
+    @Test
+    public void testQuerySignalPoll_disconnected_expectFailure() throws Exception {
+        // CMI is disconnected by default (or we trigger disconnect first to be safe)
+        mCmi.sendMessage(ClientModeImpl.CMD_DISCONNECT, StaEvent.DISCONNECT_GENERIC);
+        mLooper.dispatchAll();
+
+        ISignalPollCallback callback = mock(ISignalPollCallback.class);
+        mCmi.querySignalPoll(callback);
+        mLooper.dispatchAll();
+
+        verify(callback).onFailure(WifiManager.CALLBACK_ERROR_NOT_CONNECTED);
+        verify(callback, never()).onResult(any());
+    }
+
+    /**
+     * Verify that querySignalPoll queries the HAL and triggers onResult with valid results
+     * when ClientModeImpl is in a ConnectedState.
+     */
+    @Test
+    public void testQuerySignalPoll_connected_expectSuccess() throws Exception {
+        // Connect the client to a default network
+        connect();
+        reset(mWifiNative); // Clear setup WifiNative calls
+
+        // Mock WifiNative results (multi-link results mapping linkId = 0)
+        WifiSignalPollResults wifiNativeResults = new WifiSignalPollResults();
+        wifiNativeResults.addEntry(0, -60, 150, 100, sFreq);
+        when(mWifiNative.signalPoll(eq(WIFI_IFACE_NAME))).thenReturn(wifiNativeResults);
+
+        ISignalPollCallback callback = mock(ISignalPollCallback.class);
+        mCmi.querySignalPoll(callback);
+        mLooper.dispatchAll();
+
+        // Verify mWifiNative.signalPoll was invoked
+        verify(mWifiNative, times(1)).signalPoll(eq(WIFI_IFACE_NAME));
+
+        // Capture the result passed to the callback
+        ArgumentCaptor<android.net.wifi.WifiSignalPollResults> resultCaptor =
+                ArgumentCaptor.forClass(android.net.wifi.WifiSignalPollResults.class);
+        verify(callback).onResult(resultCaptor.capture());
+        verify(callback, never()).onFailure(anyInt());
+
+        android.net.wifi.WifiSignalPollResults frameworkResults = resultCaptor.getValue();
+        assertNotNull(frameworkResults);
+
+        assertTrue(frameworkResults.isAvailable(0));
+        assertEquals(-60, frameworkResults.getRssiDbm());
+        assertEquals(150, frameworkResults.getTxLinkSpeedMbps());
+        assertEquals(100, frameworkResults.getRxLinkSpeedMbps());
+        assertEquals(sFreq, frameworkResults.getFrequencyMhz());
+    }
+
+    /**
+     * Verify that querySignalPoll triggers FAILURE with ERROR_UNKNOWN
+     * when ClientModeImpl is in a ConnectedState but native signal poll fails.
+     */
+    @Test
+    public void testQuerySignalPoll_connected_wifiNativeFailure_expectFailure() throws Exception {
+        // Connect the client to a default network
+        connect();
+        reset(mWifiNative); // Clear setup WifiNative calls
+
+        // Mock WifiNative.signalPoll to return null (failure)
+        when(mWifiNative.signalPoll(eq(WIFI_IFACE_NAME))).thenReturn(null);
+
+        ISignalPollCallback callback = mock(ISignalPollCallback.class);
+        mCmi.querySignalPoll(callback);
+        mLooper.dispatchAll();
+
+        // Verify mWifiNative.signalPoll was invoked
+        verify(mWifiNative, times(1)).signalPoll(eq(WIFI_IFACE_NAME));
+
+        verify(callback).onFailure(WifiManager.CALLBACK_ERROR_UNKNOWN);
+        verify(callback, never()).onResult(any());
+    }
+
+    /**
+     * Verify that queryTxPacketCounters triggers FAILURE with ERROR_NOT_CONNECTED
+     * when ClientModeImpl is in the DisconnectedState.
+     */
+    @Test
+    public void testQueryTxPacketCounters_disconnected_expectFailure() throws Exception {
+        // CMI is disconnected by default (or we trigger disconnect first to be safe)
+        mCmi.sendMessage(ClientModeImpl.CMD_DISCONNECT, StaEvent.DISCONNECT_GENERIC);
+        mLooper.dispatchAll();
+
+        ITxPacketCountersCallback callback = mock(ITxPacketCountersCallback.class);
+        mCmi.queryTxPacketCounters(callback);
+        mLooper.dispatchAll();
+
+        verify(callback).onFailure(WifiManager.CALLBACK_ERROR_NOT_CONNECTED);
+        verify(callback, never()).onResult(any());
+    }
+
+    /**
+     * Verify that queryTxPacketCounters queries WifiNative and triggers onResult with valid results
+     * when ClientModeImpl is in a ConnectedState.
+     */
+    @Test
+    public void testQueryTxPacketCounters_connected_expectSuccess() throws Exception {
+        connect();
+        reset(mWifiNative); // Clear setup WifiNative calls
+
+        TxPacketCounters wifiNativeResults = new TxPacketCounters(500, 10);
+        when(mWifiNative.getTxPacketCounters(eq(WIFI_IFACE_NAME))).thenReturn(wifiNativeResults);
+
+        ITxPacketCountersCallback callback = mock(ITxPacketCountersCallback.class);
+        mCmi.queryTxPacketCounters(callback);
+        mLooper.dispatchAll();
+
+        // Verify mWifiNative.getTxPacketCounters was invoked
+        verify(mWifiNative, times(1)).getTxPacketCounters(eq(WIFI_IFACE_NAME));
+
+        // Capture the result passed to the callback
+        ArgumentCaptor<TxPacketCounters> resultCaptor =
+                ArgumentCaptor.forClass(TxPacketCounters.class);
+        verify(callback).onResult(resultCaptor.capture());
+        verify(callback, never()).onFailure(anyInt());
+
+        TxPacketCounters frameworkResults = resultCaptor.getValue();
+        assertNotNull(frameworkResults);
+        assertEquals(500, frameworkResults.getTxPacketSucceeded());
+        assertEquals(10, frameworkResults.getTxPacketFailed());
+    }
+
+    /**
+     * Verify that queryTxPacketCounters triggers FAILURE with ERROR_UNKNOWN
+     * when ClientModeImpl is in a ConnectedState but WifiNative getTxPacketCounters fails.
+     */
+    @Test
+    public void testQueryTxPacketCounters_connected_wifiNativeFailure_expectFailure()
+            throws Exception {
+        connect();
+        reset(mWifiNative); // Clear setup WifiNative calls
+
+        // Mock WifiNative to return null (failure)
+        when(mWifiNative.getTxPacketCounters(eq(WIFI_IFACE_NAME))).thenReturn(null);
+
+        ITxPacketCountersCallback callback = mock(ITxPacketCountersCallback.class);
+        mCmi.queryTxPacketCounters(callback);
+        mLooper.dispatchAll();
+
+        // Verify mWifiNative.getTxPacketCounters was invoked
+        verify(mWifiNative, times(1)).getTxPacketCounters(eq(WIFI_IFACE_NAME));
+
+        verify(callback).onFailure(WifiManager.CALLBACK_ERROR_UNKNOWN);
+        verify(callback, never()).onResult(any());
+    }
+
+    /**
+     * Verify that queryTxPacketCounters handles RemoteException when callback.onFailure fails.
+     */
+    @Test
+    public void testQueryTxPacketCounters_disconnected_remoteException_expectNoCrash()
+            throws Exception {
+        mCmi.sendMessage(ClientModeImpl.CMD_DISCONNECT, StaEvent.DISCONNECT_GENERIC);
+        mLooper.dispatchAll();
+
+        ITxPacketCountersCallback callback = mock(ITxPacketCountersCallback.class);
+        doThrow(new RemoteException()).when(callback).onFailure(anyInt());
+
+        // Should not crash
+        mCmi.queryTxPacketCounters(callback);
+        mLooper.dispatchAll();
+
+        verify(callback).onFailure(WifiManager.CALLBACK_ERROR_NOT_CONNECTED);
+    }
+
+    /**
+     * Verify that queryTxPacketCounters handles RemoteException when callback.onResult fails.
+     */
+    @Test
+    public void testQueryTxPacketCounters_connected_remoteException_expectNoCrash()
+            throws Exception {
+        connect();
+        reset(mWifiNative);
+
+        TxPacketCounters wifiNativeResults = new TxPacketCounters(500, 10);
+        when(mWifiNative.getTxPacketCounters(eq(WIFI_IFACE_NAME))).thenReturn(wifiNativeResults);
+
+        ITxPacketCountersCallback callback = mock(ITxPacketCountersCallback.class);
+        doThrow(new RemoteException()).when(callback).onResult(any());
+
+        // Should not crash
+        mCmi.queryTxPacketCounters(callback);
+        mLooper.dispatchAll();
+
+        verify(callback).onResult(eq(wifiNativeResults));
+    }
+
+    /**
+     * Verify that queryTxPacketCounters handles RemoteException when callback.onFailure fails
+     * in connected state (wifiNative failure).
+     */
+    @Test
+    public void testQueryTxPacketCounters_connected_wifiNativeFail_remoteException_expectNoCrash()
+            throws Exception {
+        connect();
+        reset(mWifiNative);
+
+        // Mock WifiNative to return null (failure)
+        when(mWifiNative.getTxPacketCounters(eq(WIFI_IFACE_NAME))).thenReturn(null);
+
+        ITxPacketCountersCallback callback = mock(ITxPacketCountersCallback.class);
+        doThrow(new RemoteException()).when(callback).onFailure(anyInt());
+
+        // Should not crash
+        mCmi.queryTxPacketCounters(callback);
+        mLooper.dispatchAll();
+
+        verify(callback).onFailure(WifiManager.CALLBACK_ERROR_UNKNOWN);
+    }
+
+    /*
+     * Verify that queryDeviceWiphyCapabilities queries capabilities and triggers onResult.
+     */
+    @Test
+    public void testQueryDeviceWiphyCapabilities_success() throws Exception {
+        // Setup mock internal capabilities
+        when(mDeviceWiphyCapabilities.isChannelWidthSupported(ScanResult.CHANNEL_WIDTH_160MHZ))
+                .thenReturn(true);
+        when(mDeviceWiphyCapabilities.getMaxNumberAkms()).thenReturn(3);
+        when(mDeviceWiphyCapabilities.getMaxNumberRxSpatialStreams()).thenReturn(2);
+        when(mDeviceWiphyCapabilities.getMaxNumberTxSpatialStreams()).thenReturn(2);
+
+        IDeviceWiphyCapabilitiesCallback callback = mock(IDeviceWiphyCapabilitiesCallback.class);
+        mCmi.queryDeviceWiphyCapabilities(callback);
+        mLooper.dispatchAll();
+
+        ArgumentCaptor<android.net.wifi.DeviceWiphyCapabilities> capCaptor =
+                ArgumentCaptor.forClass(android.net.wifi.DeviceWiphyCapabilities.class);
+        verify(callback).onResult(capCaptor.capture());
+        verify(callback, never()).onFailure(anyInt());
+
+        android.net.wifi.DeviceWiphyCapabilities caps = capCaptor.getValue();
+        assertNotNull(caps);
+        assertArrayEquals(
+                new int[]{ScanResult.CHANNEL_WIDTH_160MHZ}, caps.getSupportedChannelWidths());
+        assertEquals(3, caps.getMaxNumberAkms());
+        assertEquals(2, caps.getMaxNumberRxSpatialStreams());
+        assertEquals(2, caps.getMaxNumberTxSpatialStreams());
+    }
+
+    /**
+     * Verify that queryDeviceWiphyCapabilities triggers onFailure(ERROR_UNKNOWN) when
+     * capabilities are null.
+     */
+    @Test
+    public void testQueryDeviceWiphyCapabilities_nullCapabilities_expectFailure() throws Exception {
+        // Simulate getDeviceWiphyCapabilities() returning null.
+        when(mWifiNative.getDeviceWiphyCapabilities(eq(WIFI_IFACE_NAME), anyBoolean()))
+                .thenReturn(null);
+
+        IDeviceWiphyCapabilitiesCallback callback = mock(IDeviceWiphyCapabilitiesCallback.class);
+        mCmi.queryDeviceWiphyCapabilities(callback);
+        mLooper.dispatchAll();
+
+        verify(callback).onFailure(WifiManager.CALLBACK_ERROR_UNKNOWN);
+        verify(callback, never()).onResult(any());
+    }
+
+    /**
+     * Verify that queryDeviceWiphyCapabilities handles RemoteException.
+     */
+    @Test
+    public void testQueryDeviceWiphyCapabilities_RemoteException() throws Exception {
+        when(mWifiNative.getDeviceWiphyCapabilities(eq(WIFI_IFACE_NAME), anyBoolean()))
+                .thenReturn(null);
+        IDeviceWiphyCapabilitiesCallback callback = mock(IDeviceWiphyCapabilitiesCallback.class);
+        // Since it fails, it will call onFailure. We mock onFailure to throw RemoteException.
+        doThrow(new RemoteException()).when(callback).onFailure(anyInt());
+
+        // Should not crash
+        mCmi.queryDeviceWiphyCapabilities(callback);
+        mLooper.dispatchAll();
+
+        verify(callback).onFailure(WifiManager.CALLBACK_ERROR_UNKNOWN);
+    }
+
+    @Test
+    public void testSecondaryStaNotStoppedDuringTofuUserApproval() throws Exception {
+        when(mClientModeManager.getRole()).thenReturn(ROLE_CLIENT_SECONDARY_LONG_LIVED);
+        connect();
+
+        when(mInsecureEapNetworkHandler.isWaitingForUserApproval()).thenReturn(true);
+
+        mCmi.disconnect();
+        mLooper.dispatchAll();
+        mCmi.sendMessage(WifiMonitor.SUPPLICANT_STATE_CHANGE_EVENT, 0, 0,
+                new StateChangeResult(0, WifiSsid.fromUtf8Text(mConnectedNetwork.SSID),
+                        TEST_BSSID_STR, sFreq, SupplicantState.DISCONNECTED));
+        mLooper.dispatchAll();
+
+        verify(mClientModeManager, never()).stop();
+    }
+
+    @Test
+    public void testSecondaryStaStoppedOnTofuUserRejection() throws Exception {
+        when(mClientModeManager.getRole()).thenReturn(ROLE_CLIENT_SECONDARY_LONG_LIVED);
+        connect();
+
+        mCmi.sendMessage(ClientModeImpl.CMD_REJECT_EAP_INSECURE_CONNECTION, 0, 1);
+        mLooper.dispatchAll();
+
+        verify(mClientModeManager).stop();
+    }
+
+    @Test
+    public void testSecondaryStaStoppedOnTofuUserRejectionWhenDisconnected() throws Exception {
+        when(mClientModeManager.getRole()).thenReturn(ROLE_CLIENT_SECONDARY_LONG_LIVED);
+        connect();
+
+        when(mInsecureEapNetworkHandler.isWaitingForUserApproval()).thenReturn(true);
+
+        mCmi.disconnect();
+        mLooper.dispatchAll();
+        mCmi.sendMessage(WifiMonitor.SUPPLICANT_STATE_CHANGE_EVENT, 0, 0,
+                new StateChangeResult(0, WifiSsid.fromUtf8Text(mConnectedNetwork.SSID),
+                        TEST_BSSID_STR, sFreq, SupplicantState.DISCONNECTED));
+        mLooper.dispatchAll();
+
+        verify(mClientModeManager, never()).stop();
+
+        when(mInsecureEapNetworkHandler.isWaitingForUserApproval()).thenReturn(false);
+        mCmi.sendMessage(ClientModeImpl.CMD_REJECT_EAP_INSECURE_CONNECTION, 0, 1);
+        mLooper.dispatchAll();
+
+        verify(mClientModeManager).stop();
+    }
+
+    @Test
+    public void testLinkConfigurationChangedBroadcastSentOnlyWhenLinkPropertiesChanged()
+            throws Exception {
+        connect();
+
+        InetAddress addr = InetAddresses.parseNumericAddress("192.168.1.100");
+
+        LinkProperties lp1 = new LinkProperties();
+        lp1.setInterfaceName("wlan0");
+        LinkAddress la1 = new LinkAddress(addr, 24, 0, 0, 1000L, 2000L);
+        lp1.addLinkAddress(la1);
+
+        mIpClientCallback.onLinkPropertiesChange(lp1);
+        mLooper.dispatchAll();
+
+        verify(mContext, times(1)).sendBroadcastAsUser(
+                argThat(intent -> WifiManager.ACTION_LINK_CONFIGURATION_CHANGED.equals(
+                        intent.getAction())),
+                eq(UserHandle.ALL));
+
+        // lp2 contains the same LinkAddress with only lifetime changed
+        LinkProperties lp2 = new LinkProperties();
+        lp2.setInterfaceName("wlan0");
+        LinkAddress la2 = new LinkAddress(addr, 24, 0, 0, 3000L, 4000L);
+        lp2.addLinkAddress(la2);
+
+        mIpClientCallback.onLinkPropertiesChange(lp2);
+        mLooper.dispatchAll();
+
+        // Broadcast count should remain 1 (no new broadcast sent for lp2)
+        verify(mContext, times(1)).sendBroadcastAsUser(
+                argThat(intent -> WifiManager.ACTION_LINK_CONFIGURATION_CHANGED.equals(
+                        intent.getAction())),
+                eq(UserHandle.ALL));
+
+        // lp3 contains a different LinkAddress (different IP address)
+        LinkProperties lp3 = new LinkProperties();
+        lp3.setInterfaceName("wlan0");
+        LinkAddress la3 = new LinkAddress(
+                InetAddresses.parseNumericAddress("192.168.1.101"), 24, 0, 0, 3000L, 4000L);
+        lp3.addLinkAddress(la3);
+
+        mIpClientCallback.onLinkPropertiesChange(lp3);
+        mLooper.dispatchAll();
+
+        // Broadcast count should increment to 2
+        verify(mContext, times(2)).sendBroadcastAsUser(
+                argThat(intent -> WifiManager.ACTION_LINK_CONFIGURATION_CHANGED.equals(
+                        intent.getAction())),
+                eq(UserHandle.ALL));
     }
 }

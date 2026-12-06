@@ -30,6 +30,7 @@ import static com.android.server.wifi.p2p.WifiP2pNative.P2P_INTERFACE_PROPERTY;
 import static com.android.server.wifi.util.GeneralUtil.longToBitset;
 import static com.android.wifi.flags.Flags.rsnOverriding;
 
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -46,6 +47,7 @@ import android.net.wifi.QosPolicyParams;
 import android.net.wifi.ScanResult;
 import android.net.wifi.SecurityParams;
 import android.net.wifi.SoftApConfiguration;
+import android.net.wifi.TxPacketCounters;
 import android.net.wifi.WifiAnnotations;
 import android.net.wifi.WifiAvailableChannel;
 import android.net.wifi.WifiConfiguration;
@@ -54,6 +56,7 @@ import android.net.wifi.WifiManager;
 import android.net.wifi.WifiManager.RoamingMode;
 import android.net.wifi.WifiScanner;
 import android.net.wifi.WifiScanner.ScanData;
+import android.net.wifi.WifiSignalPollResults;
 import android.net.wifi.WifiSsid;
 import android.net.wifi.nl80211.NativeWifiClient;
 import android.net.wifi.nl80211.WifiNl80211Manager;
@@ -127,9 +130,8 @@ import java.util.TimeZone;
 /**
  * Native calls for bring up/shut down of the supplicant daemon and for
  * sending requests to the supplicant daemon
- *
- * @hide
  */
+@Hide
 public class WifiNative {
     private static final String TAG = "WifiNative";
 
@@ -147,6 +149,7 @@ public class WifiNative {
     private final WifiContext mContext;
     private NetdWrapper mNetdWrapper;
     private boolean mVerboseLoggingEnabled = false;
+    private Set<String> mIfaceLocks = new HashSet<>();
     private boolean mIsEnhancedOpenSupported = false;
     @VisibleForTesting boolean mIsRsnOverridingSupported = false;
     private final List<CoexUnsafeChannel> mCachedCoexUnsafeChannels = new ArrayList<>();
@@ -731,6 +734,7 @@ public class WifiNative {
     private final Object mLock = new Object();
     private final IfaceManager mIfaceMgr = new IfaceManager();
     private HashSet<StatusListener> mStatusListeners = new HashSet<>();
+    private HashSet<SupplicantIfaceListener> mSupplicantIfaceListeners = new HashSet<>();
 
     /** Helper method invoked to start supplicant if there were no ifaces */
     private boolean startHal() {
@@ -929,6 +933,7 @@ public class WifiNative {
             if (!mSupplicantStaIfaceHal.teardownIface(iface.name)) {
                 Log.e(TAG, "Failed to teardown iface in supplicant on " + iface);
             }
+            notifySupplicantIfaceStateChanged(iface.name, false);
             if (!mNl80211Native.tearDownClientInterface(iface.name)) {
                 Log.e(TAG, "Failed to teardown nl80211 iface on " + iface);
             }
@@ -1588,6 +1593,51 @@ public class WifiNative {
     }
 
     /**
+     * Callback to notify when the associated interface is added or removed from supplicant.
+     */
+    public interface SupplicantIfaceListener {
+        /**
+         * @param ifaceName Name of the interface.
+         * @param isAdded True if interface was added to supplicant, false if removed.
+         */
+        void onIfaceStateChanged(String ifaceName, boolean isAdded);
+    }
+
+    /**
+     * Register a SupplicantIfaceListener to get notified when an interface state changes in
+     * supplicant.
+     *
+     * It is safe to re-register the same callback object - duplicates are detected and only a
+     * single copy kept.
+     *
+     * @param listener SupplicantIfaceListener listener object.
+     */
+    public void registerSupplicantIfaceListener(@NonNull SupplicantIfaceListener listener) {
+        synchronized (mLock) {
+            mSupplicantIfaceListeners.add(listener);
+        }
+    }
+
+    /**
+     * Deregister a SupplicantIfaceListener.
+     */
+    public void unregisterSupplicantIfaceListener(@NonNull SupplicantIfaceListener listener) {
+        synchronized (mLock) {
+            mSupplicantIfaceListeners.remove(listener);
+        }
+    }
+
+    private void notifySupplicantIfaceStateChanged(String ifaceName, boolean isAdded) {
+        List<SupplicantIfaceListener> listeners;
+        synchronized (mLock) {
+            listeners = new ArrayList<>(mSupplicantIfaceListeners);
+        }
+        for (SupplicantIfaceListener listener : listeners) {
+            listener.onIfaceStateChanged(ifaceName, isAdded);
+        }
+    }
+
+    /**
      * Callback to notify when the associated interface is destroyed, up or down.
      */
     public interface InterfaceCallback {
@@ -1701,9 +1751,6 @@ public class WifiNative {
      * Return true when the device supports multiple Wi-Fi 7 multi-link devices (MLD) on SoftAp.
      */
     public boolean isMultipleMLDSupportedOnSap() {
-        if (!Flags.multipleMldOnSapSupported()) {
-            return false;
-        }
         BitSet cachedFeatureSet = getCompleteFeatureSetFromConfigStore();
         return cachedFeatureSet.get(WifiManager.WIFI_FEATURE_MULTIPLE_MLD_ON_SAP);
     }
@@ -1909,6 +1956,7 @@ public class WifiNative {
                 mWifiMetrics.incrementNumSetupClientInterfaceFailureDueToSupplicant();
                 return false;
             }
+            notifySupplicantIfaceStateChanged(iface.name, true);
             if (mContext.getResources().getBoolean(
                     R.bool.config_wifiNetworkCentricQosPolicyFeatureEnabled)
                     && isSupplicantUsingAidlService()) {
@@ -2045,6 +2093,15 @@ public class WifiNative {
     }
 
     /**
+     * Check if a STA interface is setup in supplicant.
+     * @param ifaceName Name of the interface.
+     * @return true if setup, false otherwise.
+     */
+    public boolean isStaIfaceSetupInSupplicant(@NonNull String ifaceName) {
+        return mSupplicantStaIfaceHal.isIfaceSetup(ifaceName);
+    }
+
+    /**
      * Get names of all the client interfaces.
      *
      * @return List of interface name of all active client interfaces.
@@ -2096,6 +2153,12 @@ public class WifiNative {
     public int scan(
             @NonNull String ifaceName, @WifiAnnotations.ScanType int scanType, Set<Integer> freqs,
             List<String> hiddenNetworkSSIDs, boolean enable6GhzRnr, byte[] vendorIes) {
+        synchronized (mLock) {
+            if (mIfaceLocks.contains(ifaceName)) {
+                Log.w(TAG, "scan: iface " + ifaceName + " locked");
+                return WifiScanner.REASON_UNSPECIFIED;
+            }
+        }
         int scanRequestStatus = WifiScanner.REASON_SUCCEEDED;
         boolean scanStatus = true;
         List<byte[]> hiddenNetworkSsidsArrays = new ArrayList<>();
@@ -2268,8 +2331,8 @@ public class WifiNative {
             NetworkDetail networkDetail;
             try {
                 networkDetail = new NetworkDetail(bssid, ies, null, result.getFrequencyMhz());
-            } catch (IllegalArgumentException e) {
-                Log.e(TAG, "Illegal argument for scan result with bssid: " + bssid, e);
+            } catch (RuntimeException e) {
+                Log.e(TAG, "Failed to parse scan result with bssid: " + bssid, e);
                 continue;
             }
 
@@ -2335,13 +2398,19 @@ public class WifiNative {
      * @return true on success.
      */
     public boolean startPnoScan(@NonNull String ifaceName, PnoSettings pnoSettings) {
+        synchronized (mLock) {
+            if (mIfaceLocks.contains(ifaceName)) {
+                Log.w(TAG, "startPnoScan: iface " + ifaceName + " locked");
+                return false;
+            }
+        }
         if (mMockWifiModem != null
                 && mMockWifiModem.isMethodConfigured(
                 MockWifiServiceUtil.MOCK_NL80211_SERVICE, "startPnoScan")) {
             Log.i(TAG, "startPnoScan was called from mock wificond");
             return mMockWifiModem.getWifiNl80211Manager()
                     .startPnoScan(ifaceName, pnoSettings.toWificondPnoSettings(),
-                    Runnable::run,
+                    mHandler::post,
                         new WifiNl80211Manager.PnoScanRequestCallback() {
                             @Override
                             public void onPnoRequestSucceeded() {
@@ -2353,7 +2422,7 @@ public class WifiNative {
                         });
         }
         return mNl80211Native.startPnoScan(ifaceName, pnoSettings.toNl80211NativePnoSettings(),
-                Runnable::run,
+                mHandler::post,
                 new Nl80211Native.PnoScanRequestCallback() {
                     @Override
                     public void onPnoRequestSucceeded() {
@@ -2586,7 +2655,24 @@ public class WifiNative {
         // Trigger an explicit disconnect to avoid losing the disconnect event reason (if currently
         // connected) from supplicant if the interface is brought down for MAC address change.
         disconnect(interfaceName);
-        return mWifiVendorHal.setStaMacAddress(interfaceName, mac);
+        synchronized (mLock) {
+            if (mIfaceLocks.contains(interfaceName)) {
+                Log.w(TAG, "setStaMacAddress: iface " + interfaceName + " already locked");
+                return false;
+            }
+            Log.i(TAG, "setStaMacAddress: locking iface " + interfaceName);
+            mIfaceLocks.add(interfaceName);
+        }
+        try {
+            Log.i(TAG, "setStaMacAddress: aborting scan before setting MAC");
+            mNl80211Native.abortScan(interfaceName);
+            return mWifiVendorHal.setStaMacAddress(interfaceName, mac);
+        } finally {
+            synchronized (mLock) {
+                Log.i(TAG, "setStaMacAddress: unlocking iface " + interfaceName);
+                mIfaceLocks.remove(interfaceName);
+            }
+        }
     }
 
     /**
@@ -3880,6 +3966,12 @@ public class WifiNative {
      */
     public boolean startBgScan(
             @NonNull String ifaceName, ScanSettings settings, ScanEventHandler eventHandler) {
+        synchronized (mLock) {
+            if (mIfaceLocks.contains(ifaceName)) {
+                Log.w(TAG, "startBgScan: iface " + ifaceName + " locked");
+                return false;
+            }
+        }
         return mWifiVendorHal.startBgScan(ifaceName, settings, eventHandler);
     }
 
@@ -5185,6 +5277,17 @@ public class WifiNative {
     }
 
     /**
+     * Get packet transmission counters for this interface.
+     *
+     * @param ifaceName Name of the interface.
+     * @return TxPacketCounters or null on failure.
+     */
+    @Nullable
+    public TxPacketCounters getTxPacketCounters(@NonNull String ifaceName) {
+        return mNl80211Native.getTxPacketCounters(ifaceName);
+    }
+
+    /**
      * Get the Wiphy capabilities of a device for a given interface
      * If the interface is not associated with one,
      * it will be read from the device through nl80211
@@ -5919,5 +6022,26 @@ public class WifiNative {
      */
     public boolean setVoipMode(@WifiChip.WifiVoipMode int mode) {
         return mWifiVendorHal.setVoipMode(mode);
+    }
+
+    /**
+     * Set beacon miss timeout (in seconds) for the given interface.
+     *
+     * @param ifaceName Name of the interface
+     * @param seconds Beacon miss timeout in seconds
+     * @return true on success, false on failure
+     */
+    public boolean setBeaconMissTimeoutSeconds(String ifaceName, int seconds) {
+        return mNl80211Native.setBeaconMissTimeoutSeconds(ifaceName, seconds);
+    }
+
+    /**
+     * Get beacon miss timeout (in seconds) for the given interface.
+     *
+     * @param ifaceName Name of the interface
+     * @return Beacon miss timeout in seconds, or -1 on failure
+     */
+    public int getBeaconMissTimeoutSeconds(String ifaceName) {
+        return mNl80211Native.getBeaconMissTimeoutSeconds(ifaceName);
     }
 }

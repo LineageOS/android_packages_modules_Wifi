@@ -20,6 +20,9 @@ import static android.Manifest.permission.ACCESS_WIFI_STATE;
 import static android.Manifest.permission.MANAGE_WIFI_COUNTRY_CODE;
 import static android.Manifest.permission.WIFI_ACCESS_COEX_UNSAFE_CHANNELS;
 import static android.Manifest.permission.WIFI_UPDATE_COEX_UNSAFE_CHANNELS;
+import static android.app.admin.policy.DeviceConnectivityManagement.Wifi.WIFI_LOCAL_ONLY_HOTSPOT;
+import static android.app.admin.policy.DeviceConnectivityManagement.Wifi.WIFI_LOCAL_ONLY_HOTSPOT_ENABLED;
+import static android.app.admin.policy.DeviceConnectivityManagement.Wifi.WIFI_LOCAL_ONLY_HOTSPOT_DISABLED;
 import static android.content.Intent.ACTION_SHUTDOWN;
 import static android.net.wifi.ScanResult.WIFI_BAND_60_GHZ;
 import static android.net.wifi.ScanResult.WIFI_BAND_6_GHZ;
@@ -127,6 +130,7 @@ import android.app.ActivityManager;
 import android.app.AppOpsManager;
 import android.app.admin.DevicePolicyManager;
 import android.app.admin.WifiSsidPolicy;
+import android.app.admin.policy.DeviceConnectivityManagement.Wifi;
 import android.app.compat.CompatChanges;
 import android.app.test.MockAnswerUtil.AnswerWithArguments;
 import android.bluetooth.BluetoothAdapter;
@@ -159,6 +163,7 @@ import android.net.wifi.IActionListener;
 import android.net.wifi.IBooleanListener;
 import android.net.wifi.IByteArrayListener;
 import android.net.wifi.ICoexCallback;
+import android.net.wifi.IDeviceWiphyCapabilitiesCallback;
 import android.net.wifi.IDppCallback;
 import android.net.wifi.IIntegerListener;
 import android.net.wifi.IInterfaceCreationInfoCallback;
@@ -177,6 +182,7 @@ import android.net.wifi.IPnoScanResultsCallback;
 import android.net.wifi.IPrivilegedConfiguredNetworksListener;
 import android.net.wifi.IRestrictAutoJoinToSubIdCallback;
 import android.net.wifi.IScanResultsCallback;
+import android.net.wifi.ISignalPollCallback;
 import android.net.wifi.ISoftApCallback;
 import android.net.wifi.IStringListener;
 import android.net.wifi.ISubsystemRestartCallback;
@@ -186,11 +192,13 @@ import android.net.wifi.ITrafficStateCallback;
 import android.net.wifi.ITwtCallback;
 import android.net.wifi.ITwtCapabilitiesListener;
 import android.net.wifi.ITwtStatsListener;
+import android.net.wifi.ITxPacketCountersCallback;
 import android.net.wifi.IWifiBandsListener;
 import android.net.wifi.IWifiConnectedNetworkScorer;
 import android.net.wifi.IWifiLowLatencyLockListener;
 import android.net.wifi.IWifiNetworkSelectionConfigListener;
 import android.net.wifi.IWifiNetworkStateChangedListener;
+import android.net.wifi.IWifiScanResultInterceptor;
 import android.net.wifi.IWifiStateChangedListener;
 import android.net.wifi.IWifiVerboseLoggingStatusChangedListener;
 import android.net.wifi.MscsParams;
@@ -238,6 +246,7 @@ import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.Process;
 import android.os.RemoteException;
+import android.os.Trace;
 import android.os.UserHandle;
 import android.os.UserManager;
 import android.os.WorkSource;
@@ -253,6 +262,7 @@ import android.util.Pair;
 
 import androidx.test.filters.SmallTest;
 
+import com.android.dx.mockito.inline.extended.ExtendedMockito;
 import com.android.internal.os.PowerProfile;
 import com.android.modules.utils.ParceledListSlice;
 import com.android.modules.utils.build.SdkLevel;
@@ -422,6 +432,7 @@ public class WifiServiceImplTest extends WifiBaseTest {
     @Mock Resources mResources;
     @Mock FrameworkFacade mFrameworkFacade;
     @Mock WifiLockManager mLockManager;
+    @Mock IWifiScanResultInterceptor mScanResultInterceptor;
     @Mock WifiMulticastLockManager mWifiMulticastLockManager;
     @Mock WifiLastResortWatchdog mWifiLastResortWatchdog;
     @Mock WifiBackupRestore mWifiBackupRestore;
@@ -460,6 +471,7 @@ public class WifiServiceImplTest extends WifiBaseTest {
     @Mock WifiHealthMonitor mWifiHealthMonitor;
     @Mock PasspointManager mPasspointManager;
     @Mock DeviceConfigFacade mDeviceConfigFacade;
+    @Mock DeviceMobilityDetectionNotifier mDeviceMobilityDetectionNotifier;
     @Mock FeatureFlags mFeatureFlags;
     @Mock IDppCallback mDppCallback;
     @Mock ILocalOnlyHotspotCallback mLohsCallback;
@@ -513,12 +525,14 @@ public class WifiServiceImplTest extends WifiBaseTest {
     @Mock WifiDialogManager mWifiDialogManager;
     @Mock SsidTranslator mSsidTranslator;
     @Mock InterfaceConflictManager mInterfaceConflictManager;
+    @Mock WrongPasswordNotifier mWrongPasswordNotifier;
     @Mock WifiKeyStore mWifiKeyStore;
     @Mock WifiPulledAtomLogger mWifiPulledAtomLogger;
     @Mock ScoringParams mScoringParams;
     @Mock ApplicationQosPolicyRequestHandler mApplicationQosPolicyRequestHandler;
     @Mock Location mLocation;
     @Mock WifiDeviceStateChangeManager mWifiDeviceStateChangeManager;
+    @Mock WifiDevicePolicyChangeManager mWifiDevicePolicyChangeManager;
     @Mock PasspointNetworkNominateHelper mPasspointNetworkNominateHelper;
     @Mock WifiRoamingModeManager mWifiRoamingModeManager;
     @Mock BackupRestoreController mBackupRestoreController;
@@ -542,11 +556,14 @@ public class WifiServiceImplTest extends WifiBaseTest {
 
     @Before public void setUp() throws Exception {
         MockitoAnnotations.initMocks(this);
-        mSession = mockitoSession()
-                .mockStatic(SubscriptionManager.class)
-                .mockStatic(CompatChanges.class)
-                .mockStatic(Flags.class, withSettings().lenient())
-                .startMocking();
+        mSession =
+                mockitoSession()
+                        .mockStatic(SubscriptionManager.class)
+                        .mockStatic(CompatChanges.class)
+                        .mockStatic(Flags.class, withSettings().lenient())
+                        .mockStatic(android.app.admin.flags.Flags.class, withSettings().lenient())
+                        .mockStatic(Trace.class, withSettings().lenient())
+                        .startMocking();
 
         mLog = spy(new LogcatLog(TAG));
         mLooper = new TestLooper();
@@ -585,6 +602,9 @@ public class WifiServiceImplTest extends WifiBaseTest {
                 .thenReturn(mock(HandlerThread.class));
         when(mWifiInjector.getWifiDeviceStateChangeManager())
                 .thenReturn(mWifiDeviceStateChangeManager);
+        when(mWifiInjector.getWifiDevicePolicyChangeManager())
+                .thenReturn(mWifiDevicePolicyChangeManager);
+        when(mWifiDevicePolicyChangeManager.isLocalOnlyHotspotAllowed()).thenReturn(true);
         when(mWifiInjector.getWifiSettingsBackupRestore()).thenReturn(mWifiSettingsBackupRestore);
         when(mWifiInjector.getBackupRestoreController()).thenReturn(mBackupRestoreController);
         when(mWifiInjector.makeWsHelper(any())).thenReturn(mWorkSourceHelper);
@@ -595,6 +615,7 @@ public class WifiServiceImplTest extends WifiBaseTest {
         when(mContext.getResourceCache()).thenReturn(mResourceCache);
         when(mContext.getContentResolver()).thenReturn(mContentResolver);
         when(mContext.getPackageManager()).thenReturn(mPackageManager);
+        when(mContextAsUser.getPackageManager()).thenReturn(mPackageManager);
         when(mPackageManager.getPackageInfo(anyString(), anyInt())).thenReturn(mPackageInfo);
         when(mPackageManager.checkSignatures(anyInt(), anyInt()))
                 .thenReturn(PackageManager.SIGNATURE_NO_MATCH);
@@ -605,13 +626,10 @@ public class WifiServiceImplTest extends WifiBaseTest {
         when(mContext.getSystemService(ActivityManager.class)).thenReturn(mActivityManager);
         when(mContext.getSystemService(Context.APP_OPS_SERVICE)).thenReturn(mAppOpsManager);
         when(mContext.getSystemService(LocationManager.class)).thenReturn(mLocationManager);
-        IPowerManager powerManagerService = mock(IPowerManager.class);
-        IThermalService thermalService = mock(IThermalService.class);
-        mPowerManager =
-                new PowerManager(mContext, powerManagerService, thermalService, new Handler());
+        mPowerManager = mock(PowerManager.class);
         when(mContext.getSystemServiceName(PowerManager.class)).thenReturn(Context.POWER_SERVICE);
         when(mContext.getSystemService(PowerManager.class)).thenReturn(mPowerManager);
-        when(mContext.createContextAsUser(eq(UserHandle.CURRENT), anyInt()))
+        when(mContext.createContextAsUser(any(), anyInt()))
                 .thenReturn(mContextAsUser);
         when(mWifiInjector.getFrameworkFacade()).thenReturn(mFrameworkFacade);
         when(mWifiInjector.getWifiLockManager()).thenReturn(mLockManager);
@@ -637,8 +655,9 @@ public class WifiServiceImplTest extends WifiBaseTest {
         when(mWifiInjector.getWifiBlocklistMonitor()).thenReturn(mWifiBlocklistMonitor);
         when(mWifiInjector.getPasspointManager()).thenReturn(mPasspointManager);
         when(mWifiInjector.getDeviceConfigFacade()).thenReturn(mDeviceConfigFacade);
+        when(mWifiInjector.getDeviceMobilityDetectionNotifier())
+                .thenReturn(mDeviceMobilityDetectionNotifier);
         when(mDeviceConfigFacade.getFeatureFlags()).thenReturn(mFeatureFlags);
-        when(mFeatureFlags.delaySaveToStore()).thenReturn(true);
         when(mActiveModeWarden.getPrimaryClientModeManager()).thenReturn(mClientModeManager);
         when(mClientModeManager.getInterfaceName()).thenReturn(WIFI_IFACE_NAME);
         when(mWifiInjector.getWifiScoreCard()).thenReturn(mWifiScoreCard);
@@ -685,7 +704,7 @@ public class WifiServiceImplTest extends WifiBaseTest {
         when(mActiveModeWarden.getClientModeManagersInRoles(
                 ROLE_CLIENT_LOCAL_ONLY, ROLE_CLIENT_SECONDARY_LONG_LIVED))
                 .thenReturn(Collections.emptyList());
-        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(anyInt()))
+        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(anyInt()))
                 .thenReturn(true);
         // Defaulting apps to target SDK level that's prior to T. This is needed to test for
         // backward compatibility of API changes.
@@ -717,6 +736,7 @@ public class WifiServiceImplTest extends WifiBaseTest {
         when(mWifiInjector.getWifiDialogManager()).thenReturn(mWifiDialogManager);
         when(mWifiInjector.getSsidTranslator()).thenReturn(mSsidTranslator);
         when(mWifiInjector.getInterfaceConflictManager()).thenReturn(mInterfaceConflictManager);
+        when(mWifiInjector.getWrongPasswordNotifier()).thenReturn(mWrongPasswordNotifier);
         when(mWifiInjector.getWifiKeyStore()).thenReturn(mWifiKeyStore);
         when(mWifiInjector.getScoringParams()).thenReturn(mScoringParams);
         when(mWifiInjector.getApplicationQosPolicyRequestHandler())
@@ -932,7 +952,6 @@ public class WifiServiceImplTest extends WifiBaseTest {
      */
     @Test
     public void testSetWifiEnabledMetricsPrivilegedApp() throws Exception {
-        when(mFeatureFlags.localOnlyDisconnectReason()).thenReturn(true);
         when(mContext.checkPermission(eq(android.Manifest.permission.NETWORK_SETTINGS),
                 anyInt(), anyInt())).thenReturn(PackageManager.PERMISSION_GRANTED);
         when(mWifiPermissionsUtil.checkNetworkSettingsPermission(anyInt())).thenReturn(true);
@@ -963,27 +982,21 @@ public class WifiServiceImplTest extends WifiBaseTest {
     }
 
     /**
-     * Verify that metrics is incremented correctly for normal Apps targeting pre-Q.
+     * Verify that WrongPasswordNotifier.reset() is called when Wi-Fi is disabled to
+     * dismiss any stale wrong password notification.
      */
     @Test
-    public void testSetWifiEnabledMetricsNormalAppBelowQSdk() throws Exception {
-        doReturn(AppOpsManager.MODE_ALLOWED).when(mAppOpsManager)
-                .noteOp(AppOpsManager.OPSTR_CHANGE_WIFI_STATE, Process.myUid(), TEST_PACKAGE_NAME);
-        when(mWifiPermissionsUtil.isTargetSdkLessThan(anyString(),
-                eq(Build.VERSION_CODES.Q), anyInt())).thenReturn(true);
+    public void testDisableWifiResetsWrongPasswordNotifier() throws Exception {
+        when(mContext.checkPermission(eq(android.Manifest.permission.NETWORK_SETTINGS),
+                anyInt(), anyInt())).thenReturn(PackageManager.PERMISSION_GRANTED);
+        when(mWifiPermissionsUtil.checkNetworkSettingsPermission(anyInt())).thenReturn(true);
         when(mSettingsStore.handleWifiToggled(anyBoolean())).thenReturn(true);
         when(mSettingsStore.isAirplaneModeOn()).thenReturn(false);
-        when(mWakeupController.isUsable()).thenReturn(true);
+        when(mWakeupController.isUsable()).thenReturn(false);
 
-        InOrder inorder = inOrder(mWifiMetrics);
-        assertTrue(mWifiServiceImpl.setWifiEnabled(TEST_PACKAGE_NAME, true));
         assertTrue(mWifiServiceImpl.setWifiEnabled(TEST_PACKAGE_NAME, false));
-        inorder.verify(mWifiMetrics).incrementNumWifiToggles(eq(false), eq(true));
-        inorder.verify(mWifiMetrics).reportWifiStateChanged(true, true, false,
-                Binder.getCallingUid());
-        inorder.verify(mWifiMetrics).incrementNumWifiToggles(eq(false), eq(false));
-        inorder.verify(mWifiMetrics).reportWifiStateChanged(false, true, false,
-                Binder.getCallingUid());
+        mLooper.dispatchAll();
+        verify(mWrongPasswordNotifier).reset();
     }
 
     /**
@@ -1064,24 +1077,6 @@ public class WifiServiceImplTest extends WifiBaseTest {
         when(mWifiPermissionsUtil.isTargetSdkLessThan(anyString(),
                 eq(Build.VERSION_CODES.Q), anyInt())).thenReturn(false);
         when(mWifiPermissionsUtil.isSystem(anyString(), anyInt())).thenReturn(true);
-
-        when(mSettingsStore.handleWifiToggled(eq(true))).thenReturn(true);
-        when(mSettingsStore.isAirplaneModeOn()).thenReturn(false);
-        assertTrue(mWifiServiceImpl.setWifiEnabled(TEST_PACKAGE_NAME, true));
-
-        verify(mActiveModeWarden).wifiToggled(
-                eq(new WorkSource(Binder.getCallingUid(), TEST_PACKAGE_NAME)));
-    }
-
-    /**
-     * Verify that wifi can be enabled by the apps targeting pre-Q SDK.
-     */
-    @Test
-    public void testSetWifiEnabledSuccessForAppsTargetingBelowQSdk() throws Exception {
-        doReturn(AppOpsManager.MODE_ALLOWED).when(mAppOpsManager)
-                .noteOp(AppOpsManager.OPSTR_CHANGE_WIFI_STATE, Process.myUid(), TEST_PACKAGE_NAME);
-        when(mWifiPermissionsUtil.isTargetSdkLessThan(anyString(),
-                eq(Build.VERSION_CODES.Q), anyInt())).thenReturn(true);
 
         when(mSettingsStore.handleWifiToggled(eq(true))).thenReturn(true);
         when(mSettingsStore.isAirplaneModeOn()).thenReturn(false);
@@ -3463,6 +3458,117 @@ public class WifiServiceImplTest extends WifiBaseTest {
                 Arrays.asList(callerNetwork0, callerNetwork1), configs.getList());
     }
 
+    @Test
+    public void testGetCallerConfiguredNetworks_ReturnsCallerNetworksWhenLastUpdated() {
+        final int callerUid = Binder.getCallingUid();
+        WifiConfiguration callerNetwork0 = WifiConfigurationTestUtil.generateWifiConfig(
+                0, callerUid, "\"red\"", true, true, null, null, SECURITY_NONE);
+        WifiConfiguration updatedNetwork = WifiConfigurationTestUtil.generateWifiConfig(
+                1, 1200000, "\"blue\"", true, true, null, null, SECURITY_NONE);
+        updatedNetwork.lastUpdateUid = callerUid; // updated by caller, created by other
+        WifiConfiguration nonCallerNetwork = WifiConfigurationTestUtil.generateWifiConfig(
+                2, 1100000, "\"cyan\"", true, true, null, null, SECURITY_NONE);
+        nonCallerNetwork.lastUpdateUid = 99999; // not updated by caller
+
+        when(mWifiConfigManager.getSavedNetworks(anyInt())).thenReturn(Arrays.asList(
+                callerNetwork0, updatedNetwork, nonCallerNetwork));
+
+        // Caller does NOT need to have location permission to be able to retrieve its own networks.
+        doThrow(new SecurityException()).when(mWifiPermissionsUtil).enforceCanAccessScanResults(
+                anyString(), nullable(String.class), anyInt(), nullable(String.class));
+        when(mWifiPermissionsUtil.isProfileOwner(Binder.getCallingUid(), TEST_PACKAGE_NAME))
+                .thenReturn(true);
+        when(mWifiPermissionsUtil.isAdmin(Binder.getCallingUid(), TEST_PACKAGE_NAME))
+                .thenReturn(true);
+
+        mLooper.startAutoDispatch();
+        ParceledListSlice<WifiConfiguration> configs =
+                mWifiServiceImpl.getConfiguredNetworks(TEST_PACKAGE_NAME, TEST_FEATURE_ID, true);
+        mLooper.stopAutoDispatchAndIgnoreExceptions();
+
+        WifiConfigurationTestUtil.assertConfigurationsEqualForBackup(
+                Arrays.asList(callerNetwork0, updatedNetwork), configs.getList());
+    }
+
+    @Test
+    public void testGetCallerConfiguredNetworks_ReturnsCallerNetworksWhenManagedByCaller() {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+        final int callerUid = Binder.getCallingUid();
+        WifiConfiguration callerNetwork0 = WifiConfigurationTestUtil.generateWifiConfig(
+                0, callerUid, "\"red\"", true, true, null, null, SECURITY_NONE);
+        // Created by 1200000, updated by 99999, but managed by callerUid
+        WifiConfiguration managedNetwork = WifiConfigurationTestUtil.generateWifiConfig(
+                1, 1200000, "\"blue\"", true, true, null, null, SECURITY_NONE);
+        managedNetwork.lastUpdateUid = 99999;
+        managedNetwork.setManaged(true);
+        managedNetwork.managedUid = callerUid;
+
+        WifiConfiguration nonCallerNetwork = WifiConfigurationTestUtil.generateWifiConfig(
+                2, 1100000, "\"cyan\"", true, true, null, null, SECURITY_NONE);
+        nonCallerNetwork.lastUpdateUid = 99999;
+        nonCallerNetwork.setManaged(true);
+        nonCallerNetwork.managedUid = 88888; // managed by someone else
+
+        when(mWifiConfigManager.getSavedNetworks(anyInt())).thenReturn(Arrays.asList(
+                callerNetwork0, managedNetwork, nonCallerNetwork));
+
+        // Caller does NOT need to have location permission to be able to retrieve its own networks.
+        doThrow(new SecurityException()).when(mWifiPermissionsUtil).enforceCanAccessScanResults(
+                anyString(), nullable(String.class), anyInt(), nullable(String.class));
+        when(mWifiPermissionsUtil.isProfileOwner(Binder.getCallingUid(), TEST_PACKAGE_NAME))
+                .thenReturn(true);
+        when(mWifiPermissionsUtil.isAdmin(Binder.getCallingUid(), TEST_PACKAGE_NAME))
+                .thenReturn(true);
+
+        mLooper.startAutoDispatch();
+        ParceledListSlice<WifiConfiguration> configs =
+                mWifiServiceImpl.getConfiguredNetworks(TEST_PACKAGE_NAME, TEST_FEATURE_ID, true);
+        mLooper.stopAutoDispatchAndIgnoreExceptions();
+
+        WifiConfigurationTestUtil.assertConfigurationsEqualForBackup(
+                Arrays.asList(callerNetwork0, managedNetwork), configs.getList());
+    }
+
+    @Test
+    public void testGetCallerConfiguredNetworks_ManagedByCaller_FlagDisabled() {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(false);
+        final int callerUid = Binder.getCallingUid();
+        WifiConfiguration callerNetwork0 = WifiConfigurationTestUtil.generateWifiConfig(
+                0, callerUid, "\"red\"", true, true, null, null, SECURITY_NONE);
+        // Created by 1200000, updated by 99999, but managed by callerUid
+        WifiConfiguration managedNetwork = WifiConfigurationTestUtil.generateWifiConfig(
+                1, 1200000, "\"blue\"", true, true, null, null, SECURITY_NONE);
+        managedNetwork.lastUpdateUid = 99999;
+        managedNetwork.setManaged(true);
+        managedNetwork.managedUid = callerUid;
+
+        WifiConfiguration nonCallerNetwork = WifiConfigurationTestUtil.generateWifiConfig(
+                2, 1100000, "\"cyan\"", true, true, null, null, SECURITY_NONE);
+        nonCallerNetwork.lastUpdateUid = 99999;
+        nonCallerNetwork.setManaged(true);
+        nonCallerNetwork.managedUid = 88888; // managed by someone else
+
+        when(mWifiConfigManager.getSavedNetworks(anyInt())).thenReturn(Arrays.asList(
+                callerNetwork0, managedNetwork, nonCallerNetwork));
+
+        // Caller does NOT need to have location permission to be able to retrieve its own networks.
+        doThrow(new SecurityException()).when(mWifiPermissionsUtil).enforceCanAccessScanResults(
+                anyString(), nullable(String.class), anyInt(), nullable(String.class));
+        when(mWifiPermissionsUtil.isProfileOwner(Binder.getCallingUid(), TEST_PACKAGE_NAME))
+                .thenReturn(true);
+        when(mWifiPermissionsUtil.isAdmin(Binder.getCallingUid(), TEST_PACKAGE_NAME))
+                .thenReturn(true);
+
+        mLooper.startAutoDispatch();
+        ParceledListSlice<WifiConfiguration> configs =
+                mWifiServiceImpl.getConfiguredNetworks(TEST_PACKAGE_NAME, TEST_FEATURE_ID, true);
+        mLooper.stopAutoDispatchAndIgnoreExceptions();
+
+        // Since flag is disabled, managedNetwork should NOT be returned.
+        WifiConfigurationTestUtil.assertConfigurationsEqualForBackup(
+                Arrays.asList(callerNetwork0), configs.getList());
+    }
+
     /**
      * Test that admin may retrieve all networks but mac address is set to default for networks
      * they do not own.
@@ -3826,6 +3932,145 @@ public class WifiServiceImplTest extends WifiBaseTest {
     }
 
     /**
+     * Verify that a call to startLocalOnlyHotspot succeeds when WifiDevicePolicyChangeManager
+     * is not available (null).
+     */
+    @Test
+    public void testStartLocalOnlyHotspotSuccessIfDevicePolicyManagerNull() throws Exception {
+        assumeTrue(Environment.isAtLeast27Q2());
+        when(android.app.admin.flags.Flags.policyStreamlining()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamliningWifiLocalOnlyHotspot())
+                .thenReturn(true);
+        setupLohsPermissions();
+
+        when(mWifiInjector.getWifiDevicePolicyChangeManager()).thenReturn(null);
+
+        int result = mWifiServiceImpl.startLocalOnlyHotspot(
+                mLohsCallback, TEST_PACKAGE_NAME, TEST_FEATURE_ID, null, mExtras, false);
+
+        assertEquals(LocalOnlyHotspotCallback.REQUEST_REGISTERED, result);
+    }
+
+    /**
+     * Verify that a call to startLocalOnlyHotspot succeeds, bypassing policy evaluation,
+     * if the policyStreamliningWifiLocalOnlyHotspot flag is disabled.
+     */
+    @Test
+    public void testStartLocalOnlyHotspotSuccessIfLohsFlagDisabled()
+            throws Exception {
+        assumeTrue(Environment.isAtLeast27Q2());
+        when(android.app.admin.flags.Flags.policyStreamlining()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamliningWifiLocalOnlyHotspot())
+                .thenReturn(false);
+        setupLohsPermissions();
+
+        when(mWifiDevicePolicyChangeManager.isLocalOnlyHotspotAllowed())
+                .thenReturn(false); // Even if false, it should be bypassed.
+
+        int result = mWifiServiceImpl.startLocalOnlyHotspot(
+                mLohsCallback, TEST_PACKAGE_NAME, TEST_FEATURE_ID, null, mExtras, false);
+
+        assertEquals(LocalOnlyHotspotCallback.REQUEST_REGISTERED, result);
+    }
+
+    /**
+     * Verify that a call to startLocalOnlyHotspot returns ERROR_TETHERING_DISALLOWED
+     * if disallowed by the DevicePolicyManager WIFI_LOCAL_ONLY_HOTSPOT policy.
+     */
+    @Test
+    public void testStartLocalOnlyHotspotFailsIfDisallowedByDevicePolicy() throws Exception {
+        assumeTrue(Environment.isAtLeast27Q2());
+        when(android.app.admin.flags.Flags.policyStreamlining()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamliningWifiLocalOnlyHotspot())
+                .thenReturn(true);
+        setupLohsPermissions();
+
+        when(mWifiDevicePolicyChangeManager.isLocalOnlyHotspotAllowed())
+                .thenReturn(false);
+
+        int result = mWifiServiceImpl.startLocalOnlyHotspot(
+                mLohsCallback, TEST_PACKAGE_NAME, TEST_FEATURE_ID, null, mExtras, false);
+
+        assertEquals(LocalOnlyHotspotCallback.ERROR_TETHERING_DISALLOWED, result);
+        verify(mActiveModeWarden, never()).startSoftAp(any(), any());
+    }
+
+    /**
+     * Verify that WIFI_LOCAL_ONLY_HOTSPOT policy callback is registered on startup
+     * and correctly triggers stopping the Local Only Hotspot when the policy is updated to
+     * WIFI_LOCAL_ONLY_HOTSPOT_DISABLED.
+     */
+    @Test
+    public void testWifiLocalOnlyHotspotPolicyCallbackRegistrationAndEnforcement()
+            throws Exception {
+        assumeTrue(Environment.isAtLeast27Q2());
+        when(android.app.admin.flags.Flags.policyStreamlining()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamliningWifiLocalOnlyHotspot())
+                .thenReturn(true);
+
+        ArgumentCaptor<WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback> callbackCaptor =
+                ArgumentCaptor.forClass(
+                        WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback.class);
+
+        mWifiServiceImpl.checkAndStartWifi();
+        mWifiServiceImpl.handleBootCompleted();
+        mLooper.dispatchAll();
+
+        verify(mWifiDevicePolicyChangeManager).registerDevicePolicyUpdateCallback(
+                callbackCaptor.capture());
+
+        WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback callback =
+                callbackCaptor.getValue();
+        assertNotNull(callback);
+
+        // Trigger policy change to DISALLOWED
+        callback.onLocalOnlyHotspotPolicyUpdate(
+                WIFI_LOCAL_ONLY_HOTSPOT_DISABLED);
+
+        mLooper.dispatchAll();
+
+        // Verify that stopSoftAp was called for LOCAL_ONLY mode
+        verify(mActiveModeWarden).stopSoftAp(WifiManager.IFACE_IP_MODE_LOCAL_ONLY);
+    }
+
+    /**
+     * Verify that WIFI_LOCAL_ONLY_HOTSPOT policy callback triggers nothing when the policy is
+     * updated to WIFI_LOCAL_ONLY_HOTSPOT_ENABLED.
+     */
+    @Test
+    public void testWifiLocalOnlyHotspotPolicyCallback_EnabledDoesNotStopSoftAp()
+            throws Exception {
+        assumeTrue(Environment.isAtLeast27Q2());
+        when(android.app.admin.flags.Flags.policyStreamlining()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamliningWifiLocalOnlyHotspot())
+                .thenReturn(true);
+
+        ArgumentCaptor<WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback> callbackCaptor =
+                ArgumentCaptor.forClass(
+                        WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback.class);
+
+        mWifiServiceImpl.checkAndStartWifi();
+        mWifiServiceImpl.handleBootCompleted();
+        mLooper.dispatchAll();
+
+        verify(mWifiDevicePolicyChangeManager).registerDevicePolicyUpdateCallback(
+                callbackCaptor.capture());
+
+        WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback callback =
+                callbackCaptor.getValue();
+        assertNotNull(callback);
+
+        // Trigger policy change to ENABLED
+        callback.onLocalOnlyHotspotPolicyUpdate(
+                WIFI_LOCAL_ONLY_HOTSPOT_ENABLED);
+
+        mLooper.dispatchAll();
+
+        // Verify that stopSoftAp was NOT called
+        verify(mActiveModeWarden, never()).stopSoftAp(anyInt());
+    }
+
+    /**
      * Only start tethering if we are not tethering.
      */
     @Test
@@ -4032,6 +4277,48 @@ public class WifiServiceImplTest extends WifiBaseTest {
 
         // there is was only one request registered, we should tear down LOHS
         verify(mActiveModeWarden).stopSoftAp(WifiManager.IFACE_IP_MODE_LOCAL_ONLY);
+    }
+
+    /**
+     * Verify that an exclusive LOHS request sets mIsExclusive synchronously,
+     * so that a subsequent shared LOHS request is rejected immediately
+     * even before the handler thread processes the startup.
+     */
+    @Test
+    public void testExclusiveLohsAdmissionRace() {
+        when(mWorkSourceHelper.getRequestorWsPriority())
+                .thenReturn(WorkSourceHelper.PRIORITY_SYSTEM);
+
+        FakeLohsCallback sharedCallback = new FakeLohsCallback();
+        FakeLohsCallback exclusiveCallback = new FakeLohsCallback();
+        SoftApConfiguration exclusiveConfig = new SoftApConfiguration.Builder()
+                .setSsid("customSsid")
+                .build();
+
+        when(mWifiApConfigStore.generateLocalOnlyHotspotConfig(
+                eq(mContext), eq(exclusiveConfig), any(), eq(true))).thenReturn(exclusiveConfig);
+
+        // 1. First caller (exclusive) registers LOHS.
+        // We use registerLOHSForTest with TEST_PID (6789).
+        // Since the tracker map is empty, this synchronously runs startForFirstRequestLocked
+        // and sets mIsExclusive = true.
+        LocalOnlyHotspotRequestInfo exclusiveRequest = new LocalOnlyHotspotRequestInfo(
+                mLooper.getLooper(), new WorkSource(), exclusiveCallback,
+                WifiServiceImplTest::nopDeathCallback, exclusiveConfig);
+
+        int result1 = mWifiServiceImpl.registerLOHSForTest(TEST_PID, exclusiveRequest);
+        assertThat(result1).isEqualTo(REQUEST_REGISTERED);
+
+        // 2. Second caller (shared, customConfig = null) immediately registers LOHS
+        // using registerLOHSForTest with TEST_PID2 (9876) without dispatching the looper.
+        // Since mIsExclusive must be set synchronously on the first request,
+        // this second request must be rejected immediately with ERROR_GENERIC.
+        LocalOnlyHotspotRequestInfo sharedRequest = new LocalOnlyHotspotRequestInfo(
+                mLooper.getLooper(), new WorkSource(), sharedCallback,
+                WifiServiceImplTest::nopDeathCallback, null);
+
+        int result2 = mWifiServiceImpl.registerLOHSForTest(TEST_PID2, sharedRequest);
+        assertThat(result2).isEqualTo(ERROR_GENERIC);
     }
 
     /**
@@ -4912,11 +5199,48 @@ public class WifiServiceImplTest extends WifiBaseTest {
      */
     @Test
     public void testStopSoftApWhenIpConfigFails() throws Exception {
+        mStateMachineSoftApCallback.onStateChanged(new SoftApState(
+                WIFI_AP_STATE_ENABLED, 0, TEST_TETHERING_REQUEST, WIFI_IFACE_NAME));
         mWifiServiceImpl.updateInterfaceIpState(WIFI_IFACE_NAME, IFACE_IP_MODE_TETHERED);
         mWifiServiceImpl.updateInterfaceIpState(WIFI_IFACE_NAME, IFACE_IP_MODE_CONFIGURATION_ERROR);
         mLooper.dispatchAll();
 
         verify(mActiveModeWarden).stopSoftAp(IFACE_IP_MODE_TETHERED);
+    }
+
+    /**
+     * Verify that if LOHS stops quickly, a delayed configuration error for the stale LOHS
+     * interface does not incorrectly stop the active tethered hotspot.
+     */
+    @Test
+    public void testConfigurationErrorOnStaleLohsInterfaceDoesNotStopTetheredHotspot()
+            throws Exception {
+        // Start a tethered hotspot on WIFI_IFACE_NAME
+        mStateMachineSoftApCallback.onStateChanged(new SoftApState(
+                WIFI_AP_STATE_ENABLED, 0, TEST_TETHERING_REQUEST, WIFI_IFACE_NAME));
+        mWifiServiceImpl.updateInterfaceIpState(WIFI_IFACE_NAME, IFACE_IP_MODE_TETHERED);
+
+        // Mock AP concurrency support
+        when(mActiveModeWarden.canRequestMoreSoftApManagers(any())).thenReturn(true);
+
+        // Start a LOHS request on WIFI_IFACE_NAME2
+        registerLOHSRequestFull();
+        mLohsApCallback.onStateChanged(new SoftApState(
+                WIFI_AP_STATE_ENABLED, 0, null, WIFI_IFACE_NAME2));
+        mWifiServiceImpl.updateInterfaceIpState(WIFI_IFACE_NAME2, IFACE_IP_MODE_LOCAL_ONLY);
+        mLooper.dispatchAll();
+
+        // Stop LOHS (simulate rapid teardown)
+        mLohsApCallback.onStateChanged(new SoftApState(
+                WIFI_AP_STATE_DISABLED, 0, null, null));
+        mLooper.dispatchAll();
+
+        mWifiServiceImpl.updateInterfaceIpState(
+                WIFI_IFACE_NAME2, IFACE_IP_MODE_CONFIGURATION_ERROR);
+        mLooper.dispatchAll();
+
+        // Verify that tethered softap was NOT stopped!
+        verify(mActiveModeWarden, never()).stopSoftAp(IFACE_IP_MODE_TETHERED);
     }
 
     /**
@@ -5061,10 +5385,7 @@ public class WifiServiceImplTest extends WifiBaseTest {
         PackageManager pm = mock(PackageManager.class);
         when(mContext.getPackageManager()).thenReturn(pm);
         when(pm.getApplicationInfoAsUser(any(), anyInt(), any())).thenReturn(mApplicationInfo);
-        when(mWifiPermissionsUtil.isTargetSdkLessThan(anyString(),
-                eq(Build.VERSION_CODES.Q), anyInt())).thenReturn(true);
-        when(mWifiPermissionsUtil.isTargetSdkLessThan(anyString(),
-                eq(Build.VERSION_CODES.R), anyInt())).thenReturn(true);
+        when(mWifiPermissionsUtil.isSystem(anyString(), anyInt())).thenReturn(true);
 
         when(mPasspointManager.addOrUpdateProvider(
                 any(PasspointConfiguration.class), anyInt(), eq(TEST_PACKAGE_NAME), eq(false),
@@ -5409,7 +5730,21 @@ public class WifiServiceImplTest extends WifiBaseTest {
         when(mFeatureFlags.multiUserWifiEnhancement()).thenReturn(true);
         WifiConfiguration configuration = new WifiConfiguration();
         List<WifiConfiguration> configurations = List.of(configuration);
-        when(mUserManager.getUserCount()).thenReturn(2);
+        UserHandle user1 = UserHandle.of(10);
+        UserHandle user2 = UserHandle.of(11);
+        when(mUserManager.getUserHandles(anyBoolean())).thenReturn(List.of(user1, user2));
+
+        Context mockContext1 = mock(Context.class);
+        UserManager mockUm1 = mock(UserManager.class);
+        when(mContext.createContextAsUser(eq(user1), anyInt())).thenReturn(mockContext1);
+        when(mockContext1.getSystemService(UserManager.class)).thenReturn(mockUm1);
+        when(mockUm1.isProfile()).thenReturn(false);
+
+        Context mockContext2 = mock(Context.class);
+        UserManager mockUm2 = mock(UserManager.class);
+        when(mContext.createContextAsUser(eq(user2), anyInt())).thenReturn(mockContext2);
+        when(mockContext2.getSystemService(UserManager.class)).thenReturn(mockUm2);
+        when(mockUm2.isProfile()).thenReturn(false);
         when(mWifiConfigManager.addOrUpdateNetwork(any(), anyInt()))
                 .thenReturn(new NetworkUpdateResult(TEST_NETWORK_ID));
         when(mWifiConfigManager.addNetwork(any(), anyInt()))
@@ -5454,7 +5789,7 @@ public class WifiServiceImplTest extends WifiBaseTest {
 
         // 5. No-op on non-shared devices.
         configuration.shared = true;
-        when(mUserManager.getUserCount()).thenReturn(1);
+        when(mUserManager.getUserHandles(anyBoolean())).thenReturn(List.of(user1));
         mWifiServiceImpl.restoreNetworks(configurations);
         mLooper.dispatchAll();
         inorder.verify(mWifiConfigManager, never()).updateNetworkWithUidAndCurrentUserIdIfNeeded(
@@ -7142,8 +7477,9 @@ public class WifiServiceImplTest extends WifiBaseTest {
         verify(mWifiScoreCard).clear();
         verify(mWifiHealthMonitor).clear();
         verify(mPasspointManager).getProviderConfigs(anyInt(), anyBoolean());
-        verify(mContext).resetResourceCache();
+        verify(mContext).resetResourcesCache();
         verify(mPairingConfigManager).reset();
+        verify(mDeviceMobilityDetectionNotifier).dismissDeviceMobilityNotification();
     }
 
     /**
@@ -7183,29 +7519,6 @@ public class WifiServiceImplTest extends WifiBaseTest {
         verifyCheckChangePermission(TEST_PACKAGE_NAME);
         verify(mWifiConfigManager, never()).addOrUpdateNetwork(any(),  anyInt(), any(), eq(false));
         verify(mWifiMetrics, never()).incrementNumAddOrUpdateNetworkCalls();
-    }
-
-    /**
-     * Verify that add or update networks is allowed for apps targeting below Q SDK.
-     */
-    @Test
-    public void testAddOrUpdateNetworkIsAllowedForAppsTargetingBelowQSdk() throws Exception {
-        doReturn(AppOpsManager.MODE_ALLOWED).when(mAppOpsManager)
-                .noteOp(AppOpsManager.OPSTR_CHANGE_WIFI_STATE, Process.myUid(), TEST_PACKAGE_NAME);
-        when(mWifiConfigManager.addOrUpdateNetwork(any(),  anyInt(), any(), eq(false))).thenReturn(
-                new NetworkUpdateResult(0));
-        when(mWifiPermissionsUtil.isTargetSdkLessThan(anyString(),
-                eq(Build.VERSION_CODES.Q), anyInt())).thenReturn(true);
-
-        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
-        mLooper.startAutoDispatch();
-        assertEquals(0,
-                mWifiServiceImpl.addOrUpdateNetwork(config, TEST_PACKAGE_NAME, mAttribution));
-        mLooper.stopAutoDispatchAndIgnoreExceptions();
-
-        verifyCheckChangePermission(TEST_PACKAGE_NAME);
-        verify(mWifiConfigManager).addOrUpdateNetwork(any(),  anyInt(), any(), eq(false));
-        verify(mWifiMetrics).incrementNumAddOrUpdateNetworkCalls();
     }
 
     /**
@@ -7546,58 +7859,6 @@ public class WifiServiceImplTest extends WifiBaseTest {
                 anyInt(), anyInt(), anyString(), eq(true));
     }
 
-    /**
-     * Verify that enableNetwork (with disableOthers=true) is allowed for Apps targeting a SDK
-     * version less than Q
-     */
-    @Test
-    public void testEnabledNetworkWithDisableOthersAllowedForAppsTargetingBelowQSdk()
-            throws Exception {
-        mLooper.dispatchAll();
-        doReturn(AppOpsManager.MODE_ALLOWED).when(mAppOpsManager)
-                .noteOp(AppOpsManager.OPSTR_CHANGE_WIFI_STATE, Process.myUid(), TEST_PACKAGE_NAME);
-        when(mWifiPermissionsUtil.isTargetSdkLessThan(anyString(),
-                eq(Build.VERSION_CODES.Q), anyInt())).thenReturn(true);
-
-        doAnswer(new AnswerWithArguments() {
-            public void answer(NetworkUpdateResult result, ActionListenerWrapper callback,
-                    int callingUid, String packageName, String attributionTag) {
-                callback.sendSuccess(); // return success
-            }
-        }).when(mConnectHelper).connectToNetwork(
-                eq(new NetworkUpdateResult(TEST_NETWORK_ID)), any(), anyInt(), any(), any());
-
-        mLooper.startAutoDispatch();
-        assertTrue(mWifiServiceImpl.enableNetwork(TEST_NETWORK_ID, true, TEST_PACKAGE_NAME));
-        mLooper.stopAutoDispatch();
-
-        verify(mConnectHelper).connectToNetwork(
-                eq(new NetworkUpdateResult(TEST_NETWORK_ID)), any(), anyInt(), any(), any());
-        verify(mWifiMetrics).incrementNumEnableNetworkCalls();
-    }
-
-    /**
-     * Verify that enableNetwork (with disableOthers=false) is allowed for Apps targeting a SDK
-     * version less than Q
-     */
-    @Test
-    public void testEnabledNetworkWithoutDisableOthersAllowedForAppsTargetingBelowQSdk()
-            throws Exception {
-        mLooper.dispatchAll();
-        doReturn(AppOpsManager.MODE_ALLOWED).when(mAppOpsManager)
-                .noteOp(AppOpsManager.OPSTR_CHANGE_WIFI_STATE, Process.myUid(), TEST_PACKAGE_NAME);
-        when(mWifiPermissionsUtil.isTargetSdkLessThan(anyString(),
-                eq(Build.VERSION_CODES.Q), anyInt())).thenReturn(true);
-
-        when(mWifiConfigManager.enableNetwork(anyInt(), anyBoolean(), anyInt(), anyString()))
-                .thenReturn(true);
-        mLooper.startAutoDispatch();
-        assertTrue(mWifiServiceImpl.enableNetwork(TEST_NETWORK_ID, false, TEST_PACKAGE_NAME));
-        mLooper.stopAutoDispatchAndIgnoreExceptions();
-        verify(mWifiConfigManager).enableNetwork(eq(TEST_NETWORK_ID), eq(false),
-                eq(Binder.getCallingUid()), eq(TEST_PACKAGE_NAME));
-        verify(mWifiMetrics).incrementNumEnableNetworkCalls();
-    }
 
     /**
      * Verify that enableNetwork is not allowed for Apps targeting Q SDK
@@ -7654,6 +7915,17 @@ public class WifiServiceImplTest extends WifiBaseTest {
 
         verify(mConnectHelper, never()).connectToNetwork(any(), any(), anyInt(), any(), any());
         verify(mWifiMetrics, never()).incrementNumEnableNetworkCalls();
+    }
+
+    @Test
+    public void testEnableNetworkWithNullPackageNameThrowsIllegalArgumentException() {
+        try {
+            mWifiServiceImpl.enableNetwork(TEST_NETWORK_ID, true, null);
+            fail("Expected IllegalArgumentException");
+        } catch (IllegalArgumentException e) {
+            // expected
+        }
+        verify(mAppOpsManager, never()).checkPackage(anyInt(), any());
     }
 
     /**
@@ -8134,6 +8406,45 @@ public class WifiServiceImplTest extends WifiBaseTest {
     }
 
     /**
+     * Verify that setMobilityDetectionNotificationEnabled toggles the feature.
+     */
+    @Test
+    public void testSetMobilityDetectionNotificationEnabled() {
+        when(mWifiPermissionsUtil.checkNetworkSettingsPermission(anyInt())).thenReturn(true);
+        mWifiServiceImpl.setMobilityDetectionNotificationEnabled(true);
+        mLooper.dispatchAll();
+        verify(mDeviceMobilityDetectionNotifier).showDeviceMobilityNotification(anyInt(), anyInt());
+
+        mWifiServiceImpl.setMobilityDetectionNotificationEnabled(false);
+        mLooper.dispatchAll();
+        verify(mDeviceMobilityDetectionNotifier).dismissDeviceMobilityNotification();
+    }
+
+    /**
+     * Verify that setMobilityDetectionNotificationEnabled throws security exception.
+     */
+    @Test(expected = SecurityException.class)
+    public void testSetMobilityDetectionNotificationEnabledThrowsSecurityException() {
+        when(mWifiPermissionsUtil.checkNetworkSettingsPermission(anyInt())).thenReturn(false);
+        mWifiServiceImpl.setMobilityDetectionNotificationEnabled(true);
+    }
+
+    /**
+     * Verify that notification is shown when mobility state changes if enabled.
+     */
+    @Test
+    public void testMobilityStateChangeShowsNotificationWhenEnabled() {
+        when(mWifiPermissionsUtil.checkNetworkSettingsPermission(anyInt())).thenReturn(true);
+        mWifiServiceImpl.setMobilityDetectionNotificationEnabled(true);
+        mLooper.dispatchAll();
+
+        mWifiServiceImpl.setDeviceMobilityState(DEVICE_MOBILITY_STATE_STATIONARY);
+        mLooper.dispatchAll();
+        verify(mDeviceMobilityDetectionNotifier).showDeviceMobilityNotification(
+                WifiManager.DEVICE_MOBILITY_STATE_UNKNOWN, DEVICE_MOBILITY_STATE_STATIONARY);
+    }
+
+    /**
      * Verify that a call to addOnWifiUsabilityStatsListener throws a SecurityException if
      * the caller does not have WIFI_UPDATE_USABILITY_STATS_SCORE permission.
      */
@@ -8356,55 +8667,6 @@ public class WifiServiceImplTest extends WifiBaseTest {
             mWifiServiceImpl.stopDppSession();
         } catch (RemoteException e) {
         }
-    }
-
-    /**
-     * Verifies that configs can be removed.
-     */
-    @Test
-    public void testRemoveNetworkIsAllowedForAppsTargetingBelowQSdk() {
-        doReturn(AppOpsManager.MODE_ALLOWED).when(mAppOpsManager)
-                .noteOp(AppOpsManager.OPSTR_CHANGE_WIFI_STATE, Process.myUid(), TEST_PACKAGE_NAME);
-        when(mWifiConfigManager.removeNetwork(eq(0), anyInt(), anyString())).thenReturn(true);
-        when(mWifiPermissionsUtil.isTargetSdkLessThan(anyString(),
-                eq(Build.VERSION_CODES.Q), anyInt())).thenReturn(true);
-
-        mLooper.startAutoDispatch();
-        boolean result = mWifiServiceImpl.removeNetwork(0, TEST_PACKAGE_NAME);
-        mLooper.stopAutoDispatchAndIgnoreExceptions();
-
-        assertTrue(result);
-        verify(mWifiConfigManager).removeNetwork(anyInt(), anyInt(), anyString());
-    }
-
-    /**
-     * Verify that addOrUpdatePasspointConfiguration is allowed for apps targeting below R SDK.
-     */
-    @Test
-    public void addOrUpdatePasspointConfigIsAllowedForAppsTargetingBelowRSdk() throws Exception {
-        doReturn(AppOpsManager.MODE_ALLOWED).when(mAppOpsManager)
-                .noteOp(AppOpsManager.OPSTR_CHANGE_WIFI_STATE, Process.myUid(), TEST_PACKAGE_NAME);
-        when(mWifiPermissionsUtil.isTargetSdkLessThan(anyString(),
-                eq(Build.VERSION_CODES.R), anyInt())).thenReturn(true);
-        PasspointConfiguration config = new PasspointConfiguration();
-        HomeSp homeSp = new HomeSp();
-        homeSp.setFqdn("test.com");
-        config.setHomeSp(homeSp);
-
-        when(mPasspointManager.addOrUpdateProvider(
-                config, Binder.getCallingUid(), TEST_PACKAGE_NAME, false, true, false))
-                .thenReturn(true);
-        mLooper.startAutoDispatch();
-        assertTrue(mWifiServiceImpl.addOrUpdatePasspointConfiguration(config, TEST_PACKAGE_NAME));
-        mLooper.stopAutoDispatchAndIgnoreExceptions();
-        reset(mPasspointManager);
-
-        when(mPasspointManager.addOrUpdateProvider(
-                config, Binder.getCallingUid(), TEST_PACKAGE_NAME, false, true, false))
-                .thenReturn(false);
-        mLooper.startAutoDispatch();
-        assertFalse(mWifiServiceImpl.addOrUpdatePasspointConfiguration(config, TEST_PACKAGE_NAME));
-        mLooper.stopAutoDispatchAndIgnoreExceptions();
     }
 
     /**
@@ -8875,6 +9137,13 @@ public class WifiServiceImplTest extends WifiBaseTest {
                 .thenReturn(false);
         when(mWifiPermissionsUtil.isDeviceOwner(anyInt(), anyString())).thenReturn(false);
         when(mWifiPermissionsUtil.isProfileOwner(anyInt(), anyString())).thenReturn(false);
+        mWifiServiceImpl.allowAutojoinGlobal(true, TEST_PACKAGE_NAME, mExtras);
+    }
+
+    @Test(expected = SecurityException.class)
+    public void testAllowAutojoinGlobalInvalidPackage() throws Exception {
+        doThrow(new SecurityException()).when(mWifiPermissionsUtil)
+                .checkPackage(anyInt(), anyString());
         mWifiServiceImpl.allowAutojoinGlobal(true, TEST_PACKAGE_NAME, mExtras);
     }
 
@@ -9351,7 +9620,84 @@ public class WifiServiceImplTest extends WifiBaseTest {
         assertThrows(IllegalArgumentException.class,
                 () -> mWifiServiceImpl.acquireWifiLock(mAppBinder, wifiLockModeInvalid, "",
                         new WorkSource(TEST_UID, TEST_PACKAGE_NAME), TEST_PACKAGE_NAME, null));
+
+        // Invalid WorkSource.
+        WorkSource invalidWorkSource = mock(WorkSource.class);
+        when(invalidWorkSource.size()).thenReturn(-1);
+        assertThrows(IllegalArgumentException.class,
+                () -> mWifiServiceImpl.acquireWifiLock(mAppBinder,
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "", invalidWorkSource,
+                    TEST_PACKAGE_NAME, null));
     }
+
+    /**
+     * Verify that when acquireWifiLock is called with a custom WorkSource and the caller
+     * has UPDATE_DEVICE_STATS permission on Android 17+, the custom WorkSource is used.
+     */
+    @Test
+    public void acquireWifiLockWithCustomWorkSourceAndPermissionGrantedShouldUseCustomWorkSource() {
+        assumeTrue(Environment.isSdkAtLeastC());
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.UPDATE_DEVICE_STATS))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+        when(mLockManager.acquireWifiLock(anyInt(), anyString(), any(), any())).thenReturn(true);
+
+        WorkSource customWs = new WorkSource(TEST_UID + 1, "com.custom.package");
+        mLooper.startAutoDispatch();
+        mWifiServiceImpl.acquireWifiLock(mAppBinder, WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                "testTag", customWs, TEST_PACKAGE_NAME, null);
+        mLooper.stopAutoDispatchAndIgnoreExceptions();
+
+        verify(mLockManager).acquireWifiLock(eq(WifiManager.WIFI_MODE_FULL_LOW_LATENCY),
+                eq("testTag"), eq(mAppBinder), eq(customWs));
+    }
+
+    /**
+     * Verify that when acquireWifiLock is called with a custom WorkSource and the caller
+     * does not have UPDATE_DEVICE_STATS permission on Android 17+, the WorkSource is
+     * replaced with a default WorkSource containing the calling UID and package.
+     */
+    @Test
+    public void acquireWifiLockWithCustomWorkSourceAndPermissionDeniedShouldUseDefaultWorkSource() {
+        assumeTrue(Environment.isSdkAtLeastC());
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.UPDATE_DEVICE_STATS))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+        when(mLockManager.acquireWifiLock(anyInt(), anyString(), any(), any())).thenReturn(true);
+
+        WorkSource customWs = new WorkSource(TEST_UID + 1, "com.custom.package");
+        mLooper.startAutoDispatch();
+        mWifiServiceImpl.acquireWifiLock(mAppBinder, WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                "testTag", customWs, TEST_PACKAGE_NAME, null);
+        mLooper.stopAutoDispatchAndIgnoreExceptions();
+
+        WorkSource defaultWs = new WorkSource(Binder.getCallingUid(), TEST_PACKAGE_NAME);
+        verify(mLockManager).acquireWifiLock(eq(WifiManager.WIFI_MODE_FULL_LOW_LATENCY),
+                eq("testTag"), eq(mAppBinder), eq(defaultWs));
+    }
+
+    /**
+     * Verify that when acquireWifiLock is called with a null or empty WorkSource, it uses a default
+     * WorkSource containing the calling UID and package without checking UPDATE_DEVICE_STATS.
+     */
+    @Test
+    public void acquireWifiLockWithNullWorkSourceShouldUseDefaultWorkSource() {
+        when(mLockManager.acquireWifiLock(anyInt(), anyString(), any(), any())).thenReturn(true);
+
+        mLooper.startAutoDispatch();
+        mWifiServiceImpl.acquireWifiLock(mAppBinder, WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                "testTag", null /* null worksource */, TEST_PACKAGE_NAME, null);
+        mWifiServiceImpl.acquireWifiLock(mAppBinder, WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                "testTag", new WorkSource() /* empty worksource */, TEST_PACKAGE_NAME, null);
+        mLooper.stopAutoDispatchAndIgnoreExceptions();
+
+        WorkSource defaultWs = new WorkSource(Binder.getCallingUid(), TEST_PACKAGE_NAME);
+        verify(mLockManager, times(2)).acquireWifiLock(eq(WifiManager.WIFI_MODE_FULL_LOW_LATENCY),
+                eq("testTag"), eq(mAppBinder), eq(defaultWs));
+        verify(mContext, never()).checkCallingOrSelfPermission(
+                android.Manifest.permission.UPDATE_DEVICE_STATS);
+    }
+
 
     private void setupReportActivityInfo() {
         WifiLinkLayerStats stats = new WifiLinkLayerStats();
@@ -9694,6 +10040,7 @@ public class WifiServiceImplTest extends WifiBaseTest {
     }
 
     @Test
+    @SuppressWarnings("CompileTimeConstant")
     public void supportedFeaturesVerboseLoggingThrottled() {
         mWifiServiceImpl.enableVerboseLogging(
                 WifiManager.VERBOSE_LOGGING_LEVEL_ENABLED); // this logs
@@ -10033,7 +10380,7 @@ public class WifiServiceImplTest extends WifiBaseTest {
      */
     @Test(expected = SecurityException.class)
     public void testAddSuggestionUserApprovalStatusListenerFromBackgroundUser() {
-        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(anyInt()))
+        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(anyInt()))
                 .thenReturn(false);
         mWifiServiceImpl.addSuggestionUserApprovalStatusListener(
                 mSuggestionUserApprovalStatusListener, TEST_PACKAGE_NAME);
@@ -12099,6 +12446,31 @@ public class WifiServiceImplTest extends WifiBaseTest {
         verify(mClientModeManager).disconnect();
     }
 
+    /**
+     * Test that notifyMinimumRequiredWifiSecurityLevelChanged disconnects the current network
+     * due to minimum security level restriction when WEP exclusion flag is enabled.
+     */
+    @Test
+    public void testNotifyMinimumRequiredWifiSecurityLevelChanged_WepExcluded() throws Exception {
+        assumeTrue(android.net.wifi.util.Environment.isAtLeast26Q4());
+        when(android.app.admin.flags.Flags.dpmSecurityLevelWpaOnly()).thenReturn(true);
+
+        WifiInfo wifiInfo = setupForGetConnectionInfo();
+        wifiInfo.setCurrentSecurityType(WifiConfiguration.SECURITY_TYPE_WEP);
+
+        when(mContext.checkPermission(eq(android.Manifest.permission.MANAGE_DEVICE_ADMINS),
+                anyInt(), anyInt())).thenReturn(PackageManager.PERMISSION_GRANTED);
+        when(mActiveModeWarden.getClientModeManagers()).thenReturn(
+                Collections.singletonList(mClientModeManager));
+        when(mClientModeManager.getConnectionInfo()).thenReturn(wifiInfo);
+
+        mWifiServiceImpl.notifyMinimumRequiredWifiSecurityLevelChanged(
+                DevicePolicyManager.WIFI_SECURITY_PERSONAL_WPA);
+        mLooper.dispatchAll();
+
+        verify(mClientModeManager).disconnect();
+    }
+
     @Test
     public void testIsItPossibleToCreateInterfaceInvalidConditions() {
         assumeTrue(SdkLevel.isAtLeastT());
@@ -12336,6 +12708,57 @@ public class WifiServiceImplTest extends WifiBaseTest {
                 mAttribution));
     }
 
+    @Test
+    public void testConnect_WifiSelectionPolicyRestrictedNetwork_BlockUnmanaged() throws Exception {
+        when(mWifiPermissionsUtil.isWifiNetworkSelectionPolicyRestricted(any())).thenReturn(true);
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork(TEST_SSID);
+        config.setManaged(false);
+
+        mWifiServiceImpl = spy(mWifiServiceImpl);
+        lenient().when(mWifiServiceImpl.getMockableCallingUid()).thenReturn(TEST_UID);
+        when(mContext.checkPermission(
+                        eq(android.Manifest.permission.NETWORK_SETTINGS), anyInt(), anyInt()))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+        when(mWifiConfigManager.addOrUpdateNetwork(any(), anyInt()))
+                .thenReturn(new NetworkUpdateResult(TEST_NETWORK_ID));
+        when(mWifiConfigManager.getConfiguredNetwork(TEST_NETWORK_ID)).thenReturn(config);
+
+        IActionListener callback = mock(IActionListener.class);
+        mWifiServiceImpl.connect(
+                config, TEST_NETWORK_ID, callback, TEST_PACKAGE_NAME, mAttribution);
+        mLooper.dispatchAll();
+
+        verify(callback).onFailure(WifiManager.ActionListener.FAILURE_INTERNAL_ERROR);
+        verify(mConnectHelper, never())
+                .connectToNetwork(any(), any(), anyInt(), anyString(), any());
+    }
+
+    @Test
+    public void testConnect_WifiSelectionPolicyRestrictedNetwork_AllowManaged() throws Exception {
+        when(mWifiPermissionsUtil.isWifiNetworkSelectionPolicyRestricted(
+                        argThat(c -> c == null || !c.isManaged())))
+                .thenReturn(true);
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork(TEST_SSID);
+        config.setManaged(true);
+
+        mWifiServiceImpl = spy(mWifiServiceImpl);
+        lenient().when(mWifiServiceImpl.getMockableCallingUid()).thenReturn(TEST_UID);
+        when(mContext.checkPermission(
+                        eq(android.Manifest.permission.NETWORK_SETTINGS), anyInt(), anyInt()))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+        when(mWifiConfigManager.addOrUpdateNetwork(any(), anyInt()))
+                .thenReturn(new NetworkUpdateResult(TEST_NETWORK_ID));
+        when(mWifiConfigManager.getConfiguredNetwork(TEST_NETWORK_ID)).thenReturn(config);
+
+        IActionListener callback = mock(IActionListener.class);
+        mWifiServiceImpl.connect(
+                config, TEST_NETWORK_ID, callback, TEST_PACKAGE_NAME, mAttribution);
+        mLooper.dispatchAll();
+
+        verify(callback, never()).onFailure(anyInt());
+        verify(mConnectHelper).connectToNetwork(any(), any(), anyInt(), anyString(), any());
+    }
+
     /**
      * Tests that {@link WifiServiceImpl#getCurrentNetwork} throws
      * {@link SecurityException} if the caller doesn't have the necessary permissions.
@@ -12430,6 +12853,44 @@ public class WifiServiceImplTest extends WifiBaseTest {
                 any(), anyBoolean(), any());
         assertThrows(SecurityException.class,
                 () -> mWifiServiceImpl.getChannelData(listener, TEST_PACKAGE_NAME, mExtras));
+    }
+
+    @Test
+    public void testChannelDataFiltersOldScanResults() throws RemoteException {
+        assumeTrue(SdkLevel.isAtLeastT());
+        IListListener listener = mock(IListListener.class);
+
+        long currentTimeMs = 1000000L;
+        when(mClock.getElapsedSinceBootMillis()).thenReturn(currentTimeMs);
+        long currentTimeUs = currentTimeMs * 1000;
+        long timeoutUs = 300L * 1000L * 1000L;
+
+        List<ScanResult> scanResults = new ArrayList<>();
+        // Fresh scan result (within timeout)
+        scanResults.add(new ScanResult.Builder(WifiSsid.fromUtf8Text(TEST_SSID), TEST_BSSID)
+                .setRssi(-78)
+                .setFrequency(2412)
+                .setTsf(currentTimeUs - timeoutUs + 1000) // fresh
+                .build());
+        // Old scan result (older than timeout)
+        scanResults.add(new ScanResult.Builder(WifiSsid.fromUtf8Text(TEST_SSID), TEST_BSSID)
+                .setRssi(-78)
+                .setFrequency(5805)
+                .setTsf(currentTimeUs - timeoutUs - 1000) // old
+                .build());
+
+        when(mScanRequestProxy.getScanResults()).thenReturn(scanResults);
+        mWifiServiceImpl.getChannelData(listener, TEST_PACKAGE_NAME, mExtras);
+        mLooper.dispatchAll();
+
+        verify(listener).onResult(mListCaptor.capture());
+        List<Bundle> dataList = mListCaptor.getValue();
+
+        // Only the fresh scan result should be included
+        assertEquals(1, dataList.size());
+        Bundle dataBundle1 = dataList.get(0);
+        assertEquals(2412, dataBundle1.getInt(CHANNEL_DATA_KEY_FREQUENCY_MHZ));
+        assertEquals(1, dataBundle1.getInt(CHANNEL_DATA_KEY_NUM_AP));
     }
 
     @Test
@@ -13178,6 +13639,29 @@ public class WifiServiceImplTest extends WifiBaseTest {
     }
 
     @Test
+    public void testSetSendDhcpHostnameRestrictionMismatchedPackageThrowsSecurityException() {
+        when(mFeatureFlags.validateCallerPackage()).thenReturn(true);
+        doThrow(new SecurityException("Mismatched package")).when(mWifiPermissionsUtil)
+                .checkPackage(anyInt(), eq(TEST_PACKAGE_NAME + ".invalid"));
+
+        assertThrows(SecurityException.class,
+                () -> mWifiServiceImpl.setSendDhcpHostnameRestriction(
+                        TEST_PACKAGE_NAME + ".invalid",
+                        WifiManager.FLAG_SEND_DHCP_HOSTNAME_RESTRICTION_OPEN));
+    }
+
+    @Test
+    public void testQuerySendDhcpHostnameRestrictionMismatchedPackageThrowsSecurityException() {
+        when(mFeatureFlags.validateCallerPackage()).thenReturn(true);
+        doThrow(new SecurityException("Mismatched package")).when(mWifiPermissionsUtil)
+                .checkPackage(anyInt(), eq(TEST_PACKAGE_NAME + ".invalid"));
+
+        assertThrows(SecurityException.class,
+                () -> mWifiServiceImpl.querySendDhcpHostnameRestriction(
+                        TEST_PACKAGE_NAME + ".invalid", mock(IIntegerListener.class)));
+    }
+
+    @Test
     public void testQuerySendDhcpHostnameRestrictionExceptionCases() {
         // null listener ==> IllegalArgumentException
         assertThrows(IllegalArgumentException.class,
@@ -13766,6 +14250,70 @@ public class WifiServiceImplTest extends WifiBaseTest {
         verify(mClientModeManager).blockNetwork(eq(blockingOption));
     }
 
+    @Test
+    public void testSetScanMacRandomizationEnabled() {
+        when(mWifiPermissionsUtil.checkNetworkSettingsPermission(anyInt())).thenReturn(true);
+
+        mWifiServiceImpl.setScanMacRandomizationEnabled(true);
+        mLooper.dispatchAll();
+        verify(mNl80211Native).setScanMacRandomizationEnabled(true);
+
+        mWifiServiceImpl.setScanMacRandomizationEnabled(false);
+        mLooper.dispatchAll();
+        verify(mNl80211Native).setScanMacRandomizationEnabled(false);
+    }
+
+    @Test
+    public void testSetScanMacRandomizationEnabledWithoutPermission() {
+        when(mWifiPermissionsUtil.checkNetworkSettingsPermission(anyInt())).thenReturn(false);
+
+        assertThrows(SecurityException.class,
+                () -> mWifiServiceImpl.setScanMacRandomizationEnabled(true));
+    }
+
+    public void testDisallowCurrentSuggestedNetworkAsPackage() {
+        when(mFeatureFlags.disallowSuggestedNetworkAsPackage()).thenReturn(true);
+        BlockingOption blockingOption = new BlockingOption.Builder(100).build();
+        WifiInfo info = new WifiInfo();
+        info.setRequestingPackageName(TEST_PACKAGE_NAME);
+        when(mActiveModeWarden.getWifiState()).thenReturn(WIFI_STATE_ENABLED);
+        when(mActiveModeWarden.getConnectionInfo()).thenReturn(info);
+
+        // Mock NETWORK_STACK permission
+        when(mContext.checkCallingOrSelfPermission(android.Manifest.permission.NETWORK_STACK))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+
+        mWifiServiceImpl.disallowCurrentSuggestedNetworkAsPackage(blockingOption,
+                TEST_PACKAGE_NAME);
+        mLooper.dispatchAll();
+        verify(mClientModeManager).blockNetwork(eq(blockingOption));
+    }
+
+    @Test
+    public void testDisallowCurrentSuggestedNetworkAsPackageWithoutPermission() {
+        when(mFeatureFlags.disallowSuggestedNetworkAsPackage()).thenReturn(true);
+        BlockingOption blockingOption = new BlockingOption.Builder(100).build();
+        // Mock NETWORK_STACK permission NOT granted
+        when(mContext.checkCallingOrSelfPermission(android.Manifest.permission.NETWORK_STACK))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+        // Mock MAINLINE_NETWORK_STACK permission NOT granted
+        doThrow(new SecurityException()).when(mContext).enforceCallingOrSelfPermission(
+                eq(NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK), anyString());
+
+        assertThrows(SecurityException.class,
+                () -> mWifiServiceImpl.disallowCurrentSuggestedNetworkAsPackage(blockingOption,
+                        TEST_PACKAGE_NAME));
+    }
+
+    @Test
+    public void testDisallowCurrentSuggestedNetworkAsPackageWithFlagDisabled() {
+        when(mFeatureFlags.disallowSuggestedNetworkAsPackage()).thenReturn(false);
+        BlockingOption blockingOption = new BlockingOption.Builder(100).build();
+        assertThrows(UnsupportedOperationException.class,
+                () -> mWifiServiceImpl.disallowCurrentSuggestedNetworkAsPackage(blockingOption,
+                        TEST_PACKAGE_NAME));
+    }
+
     /**
      * Test add and remove listener will go to ActiveModeWarden.
      */
@@ -14226,22 +14774,51 @@ public class WifiServiceImplTest extends WifiBaseTest {
     }
 
     @Test
+    public void testHandleUserSwitchStopUnlockWithVerboseLogging() throws Exception {
+        assumeTrue(Environment.isSdkNewerThanB());
+        when(mFeatureFlags.multiUserWifiEnhancement()).thenReturn(true);
+        mWifiServiceImpl.enableVerboseLogging(WifiManager.VERBOSE_LOGGING_LEVEL_ENABLED);
+        mLooper.dispatchAll();
+
+        final int userId = 10;
+        mWifiServiceImpl.handleUserSwitch(userId);
+        mLooper.dispatchAll();
+        verify(mWifiConfigManager).handleUserSwitch(userId);
+        verify(mActiveModeWarden).handleUserSwitch(userId);
+        verify(mWifiApConfigStore).handleUserSwitch(userId);
+        verify(mWifiSettingsConfigStore).handleUserSwitch(userId);
+
+        mWifiServiceImpl.handleUserUnlock(userId);
+        mLooper.dispatchAll();
+        verify(mWifiConfigManager).handleUserUnlock(userId);
+        verify(mActiveModeWarden).handleUserUnlock(userId);
+
+        mWifiServiceImpl.handleUserStop(userId);
+        mLooper.dispatchAll();
+        verify(mWifiConfigManager).handleUserStop(userId);
+        verify(mActiveModeWarden).handleUserStop(userId);
+        verify(mWifiApConfigStore).handleUserStop(userId);
+        verify(mWifiSettingsConfigStore).handleUserStop(userId);
+    }
+
+    @Test
     public void testAddOrUpdateNetworkPrivilegedIsNotAllowedForDisallowConfigPrivateSharedWifi() {
-        when(mContext.checkPermission(eq(android.Manifest.permission.NETWORK_SETTINGS),
-                anyInt(), anyInt())).thenReturn(PackageManager.PERMISSION_GRANTED);
+        when(mContext.checkPermission(
+                        eq(android.Manifest.permission.NETWORK_SETTINGS), anyInt(), anyInt()))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
         when(mWifiPermissionsUtil.isSharedOrPrivateConfigUserRestrictionSet(anyBoolean()))
                 .thenReturn(true);
         WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
 
         mLooper.startAutoDispatch();
-        WifiManager.AddNetworkResult result = mWifiServiceImpl.addOrUpdateNetworkPrivileged(
-                config, TEST_PACKAGE_NAME);
+        WifiManager.AddNetworkResult result =
+                mWifiServiceImpl.addOrUpdateNetworkPrivileged(config, TEST_PACKAGE_NAME);
         mLooper.stopAutoDispatchAndIgnoreExceptions();
 
         assertEquals(WifiManager.AddNetworkResult.STATUS_NO_PERMISSION, result.statusCode);
         assertEquals(-1, result.networkId);
-        verify(mWifiConfigManager, never()).addOrUpdateNetwork(any(), anyInt(), anyString(),
-                eq(false));
+        verify(mWifiConfigManager, never())
+                .addOrUpdateNetwork(any(), anyInt(), anyString(), eq(false));
     }
 
     @Test
@@ -14265,5 +14842,497 @@ public class WifiServiceImplTest extends WifiBaseTest {
         verify(mPasspointManager, never())
                 .addOrUpdateProvider(any(), anyInt(), anyString(), anyBoolean(), anyBoolean(),
                         eq(false));
+    }
+
+    @Test
+    public void testUserSwitchTracing() throws Exception {
+        assumeTrue(Environment.isSdkNewerThanB());
+        // Enable verbose logging to trigger tracing
+        mWifiServiceImpl.enableVerboseLogging(WifiManager.VERBOSE_LOGGING_LEVEL_ENABLED);
+        mLooper.dispatchAll();
+
+        final int userId = 10;
+        mWifiServiceImpl.handleUserSwitch(userId);
+        mLooper.dispatchAll();
+
+        // Verify Trace.traceBegin and traceEnd are called
+        ExtendedMockito.verify(
+                () -> Trace.traceBegin(Trace.TRACE_TAG_NETWORK, "WifiServiceImpl.UserSwitchAsync"));
+        ExtendedMockito.verify(() -> Trace.traceEnd(Trace.TRACE_TAG_NETWORK), times(1));
+    }
+
+    /**
+     * Verify that querySignalPoll throws a SecurityException when the caller does
+     * not have the NETWORK_SETTINGS or NETWORK_SETUP_WIZARD permission.
+     */
+    @Test
+    public void testQuerySignalPollThrowsSecurityExceptionOnMissingPermissions() {
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETUP_WIZARD))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+
+        ISignalPollCallback callback = mock(ISignalPollCallback.class);
+        assertThrows(SecurityException.class,
+                () -> mWifiServiceImpl.querySignalPoll(callback));
+        verify(mClientModeManager, never()).querySignalPoll(any());
+    }
+
+    /**
+     * Verify that querySignalPoll succeeds and routes to primary manager when the
+     * caller holds the NETWORK_SETTINGS permission.
+     */
+    @Test
+    public void testQuerySignalPollSucceedsWithNetworkSettings() throws Exception {
+        when(mActiveModeWarden.getWifiState()).thenReturn(WIFI_STATE_ENABLED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETUP_WIZARD))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+
+        ISignalPollCallback callback = mock(ISignalPollCallback.class);
+        mWifiServiceImpl.querySignalPoll(callback);
+        mLooper.dispatchAll();
+
+        verify(mClientModeManager).querySignalPoll(eq(callback));
+    }
+
+    /**
+     * Verify that querySignalPoll succeeds and routes to primary manager when the
+     * caller holds the NETWORK_SETUP_WIZARD permission.
+     */
+    @Test
+    public void testQuerySignalPollSucceedsWithNetworkSetupWizard() throws Exception {
+        when(mActiveModeWarden.getWifiState()).thenReturn(WIFI_STATE_ENABLED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETUP_WIZARD))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+
+        ISignalPollCallback callback = mock(ISignalPollCallback.class);
+        mWifiServiceImpl.querySignalPoll(callback);
+        mLooper.dispatchAll();
+
+        verify(mClientModeManager).querySignalPoll(eq(callback));
+    }
+
+    /**
+     * Verify that querySignalPoll throws a NullPointerException when the
+     * callback is null.
+     */
+    @Test
+    public void testQuerySignalPollThrowsNullPointerExceptionOnNullCallback() {
+        assertThrows(NullPointerException.class,
+                () -> mWifiServiceImpl.querySignalPoll(null));
+    }
+
+    /**
+     * Verify that querySignalPoll fails with ERROR_WIFI_DISABLED when Wi-Fi is
+     * disabled.
+     */
+    @Test
+    public void testQuerySignalPollFailsWhenWifiDisabled() throws Exception {
+        when(mActiveModeWarden.getWifiState()).thenReturn(WIFI_STATE_DISABLED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+
+        ISignalPollCallback callback = mock(ISignalPollCallback.class);
+        mWifiServiceImpl.querySignalPoll(callback);
+        mLooper.dispatchAll();
+
+        verify(callback).onFailure(WifiManager.CALLBACK_ERROR_WIFI_DISABLED);
+        verify(mClientModeManager, never()).querySignalPoll(any());
+    }
+
+    /**
+     * Verify that queryTxPacketCounters throws a SecurityException when the caller does
+     * not have the NETWORK_SETTINGS or NETWORK_SETUP_WIZARD permission.
+     */
+    @Test
+    public void testQueryTxPacketCountersThrowsSecurityExceptionOnMissingPermissions() {
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETUP_WIZARD))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+
+        ITxPacketCountersCallback callback = mock(ITxPacketCountersCallback.class);
+        assertThrows(SecurityException.class,
+                () -> mWifiServiceImpl.queryTxPacketCounters(callback));
+        verify(mClientModeManager, never()).queryTxPacketCounters(any());
+    }
+
+    /**
+     * Verify that queryTxPacketCounters succeeds and routes to primary manager when the
+     * caller holds the NETWORK_SETTINGS permission.
+     */
+    @Test
+    public void testQueryTxPacketCountersSucceedsWithNetworkSettings() throws Exception {
+        when(mActiveModeWarden.getWifiState()).thenReturn(WIFI_STATE_ENABLED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETUP_WIZARD))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+
+        ITxPacketCountersCallback callback = mock(ITxPacketCountersCallback.class);
+        mWifiServiceImpl.queryTxPacketCounters(callback);
+        mLooper.dispatchAll();
+
+        verify(mClientModeManager).queryTxPacketCounters(eq(callback));
+    }
+
+    /**
+     * Verify that queryTxPacketCounters throws a NullPointerException when the
+     * callback is null.
+     */
+    @Test
+    public void testQueryTxPacketCountersThrowsNullPointerExceptionOnNullCallback() {
+        assertThrows(NullPointerException.class,
+                () -> mWifiServiceImpl.queryTxPacketCounters(null));
+    }
+
+    /**
+     * Verify that queryTxPacketCounters fails with ERROR_WIFI_DISABLED when Wi-Fi is
+     * disabled.
+     */
+    @Test
+    public void testQueryTxPacketCountersFailsWhenWifiDisabled() throws Exception {
+        when(mActiveModeWarden.getWifiState()).thenReturn(WIFI_STATE_DISABLED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+
+        ITxPacketCountersCallback callback = mock(ITxPacketCountersCallback.class);
+        mWifiServiceImpl.queryTxPacketCounters(callback);
+        mLooper.dispatchAll();
+
+        verify(callback).onFailure(WifiManager.CALLBACK_ERROR_WIFI_DISABLED);
+        verify(mClientModeManager, never()).queryTxPacketCounters(any());
+    }
+
+    /**
+     * Verify that queryTxPacketCounters succeeds and routes to primary manager when the
+     * caller holds the NETWORK_SETUP_WIZARD permission.
+     */
+    @Test
+    public void testQueryTxPacketCountersSucceedsWithNetworkSetupWizard() throws Exception {
+        when(mActiveModeWarden.getWifiState()).thenReturn(WIFI_STATE_ENABLED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETUP_WIZARD))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+
+        ITxPacketCountersCallback callback = mock(ITxPacketCountersCallback.class);
+        mWifiServiceImpl.queryTxPacketCounters(callback);
+        mLooper.dispatchAll();
+
+        verify(mClientModeManager).queryTxPacketCounters(eq(callback));
+    }
+
+    /**
+     * Verify that queryTxPacketCounters handles RemoteException when calling onFailure
+     * due to Wi-Fi disabled.
+     */
+    @Test
+    public void testQueryTxPacketCountersHandlesRemoteExceptionOnWifiDisabled() throws Exception {
+        when(mActiveModeWarden.getWifiState()).thenReturn(WIFI_STATE_DISABLED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+
+        ITxPacketCountersCallback callback = mock(ITxPacketCountersCallback.class);
+        doThrow(new RemoteException()).when(callback).onFailure(anyInt());
+
+        // Should not crash
+        mWifiServiceImpl.queryTxPacketCounters(callback);
+        mLooper.dispatchAll();
+
+        verify(callback).onFailure(WifiManager.CALLBACK_ERROR_WIFI_DISABLED);
+    }
+
+    /**
+     * Verify that queryDeviceWiphyCapabilities throws a SecurityException when the caller does
+     * not have the NETWORK_SETTINGS or NETWORK_SETUP_WIZARD permission.
+     */
+    @Test
+    public void testQueryDeviceWiphyCapabilitiesThrowsSecurityExceptionOnMissingPermissions() {
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETUP_WIZARD))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+
+        IDeviceWiphyCapabilitiesCallback callback = mock(IDeviceWiphyCapabilitiesCallback.class);
+        assertThrows(SecurityException.class,
+                () -> mWifiServiceImpl.queryDeviceWiphyCapabilities(callback));
+        verify(mClientModeManager, never()).queryDeviceWiphyCapabilities(any());
+    }
+
+    /**
+     * Verify that queryDeviceWiphyCapabilities succeeds and routes to primary manager when the
+     * caller holds the NETWORK_SETTINGS permission.
+     */
+    @Test
+    public void testQueryDeviceWiphyCapabilitiesSucceedsWithNetworkSettings() throws Exception {
+        when(mActiveModeWarden.getWifiState()).thenReturn(WIFI_STATE_ENABLED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETUP_WIZARD))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+
+        IDeviceWiphyCapabilitiesCallback callback = mock(IDeviceWiphyCapabilitiesCallback.class);
+        mWifiServiceImpl.queryDeviceWiphyCapabilities(callback);
+        mLooper.dispatchAll();
+
+        verify(mClientModeManager).queryDeviceWiphyCapabilities(eq(callback));
+    }
+
+    /**
+     * Verify that queryDeviceWiphyCapabilities throws a NullPointerException when the
+     * callback is null.
+     */
+    @Test
+    public void testQueryDeviceWiphyCapabilitiesThrowsNullPointerExceptionOnNullCallback() {
+        assertThrows(NullPointerException.class,
+                () -> mWifiServiceImpl.queryDeviceWiphyCapabilities(null));
+    }
+
+    /**
+     * Verify that queryDeviceWiphyCapabilities fails with ERROR_WIFI_DISABLED when Wi-Fi is
+     * disabled.
+     */
+    @Test
+    public void testQueryDeviceWiphyCapabilitiesFailsWhenWifiDisabled() throws Exception {
+        when(mActiveModeWarden.getWifiState()).thenReturn(WIFI_STATE_DISABLED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+
+        IDeviceWiphyCapabilitiesCallback callback = mock(IDeviceWiphyCapabilitiesCallback.class);
+        mWifiServiceImpl.queryDeviceWiphyCapabilities(callback);
+        mLooper.dispatchAll();
+
+        verify(callback).onFailure(
+                WifiManager.CALLBACK_ERROR_WIFI_DISABLED);
+        verify(mClientModeManager, never()).queryDeviceWiphyCapabilities(any());
+    }
+
+    /**
+     * Verify that queryDeviceWiphyCapabilities succeeds and routes to primary manager when the
+     * caller holds the NETWORK_SETUP_WIZARD permission.
+     */
+    @Test
+    public void testQueryDeviceWiphyCapabilitiesSucceedsWithNetworkSetupWizard() throws Exception {
+        when(mActiveModeWarden.getWifiState()).thenReturn(WIFI_STATE_ENABLED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_DENIED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETUP_WIZARD))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+
+        IDeviceWiphyCapabilitiesCallback callback = mock(IDeviceWiphyCapabilitiesCallback.class);
+        mWifiServiceImpl.queryDeviceWiphyCapabilities(callback);
+        mLooper.dispatchAll();
+
+        verify(mClientModeManager).queryDeviceWiphyCapabilities(eq(callback));
+    }
+
+    /**
+     * Verify that queryDeviceWiphyCapabilities handles RemoteException when calling onFailure
+     * due to Wi-Fi disabled.
+     */
+    @Test
+    public void testQueryDeviceWiphyCapabilitiesHandlesRemoteExceptionOnWifiDisabled()
+            throws Exception {
+        when(mActiveModeWarden.getWifiState()).thenReturn(WIFI_STATE_DISABLED);
+        when(mContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.NETWORK_SETTINGS))
+                .thenReturn(PackageManager.PERMISSION_GRANTED);
+
+        IDeviceWiphyCapabilitiesCallback callback = mock(IDeviceWiphyCapabilitiesCallback.class);
+        doThrow(new RemoteException()).when(callback).onFailure(anyInt());
+
+        // Should not crash
+        mWifiServiceImpl.queryDeviceWiphyCapabilities(callback);
+        mLooper.dispatchAll();
+
+        verify(callback).onFailure(WifiManager.CALLBACK_ERROR_WIFI_DISABLED);
+    }
+
+    @Test
+    public void testWifiDevicePolicyChangeDisconnectsUnmanagedNetwork() throws Exception {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamlining()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamliningWifiNetworkSelection())
+                .thenReturn(true);
+        ArgumentCaptor<WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback> callbackCaptor =
+                ArgumentCaptor.forClass(
+                        WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback.class);
+
+        mWifiServiceImpl.handleBootCompleted();
+        mLooper.dispatchAll();
+
+        verify(mWifiDevicePolicyChangeManager).handleBootCompleted();
+        verify(mWifiDevicePolicyChangeManager)
+                .registerDevicePolicyUpdateCallback(callbackCaptor.capture());
+        WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback callback =
+                callbackCaptor.getValue();
+
+        ClientModeManager primaryCmm = mock(ClientModeManager.class);
+        WifiInfo wifiInfo = mock(WifiInfo.class);
+        when(wifiInfo.getNetworkId()).thenReturn(1);
+        when(primaryCmm.getConnectionInfo()).thenReturn(wifiInfo);
+        when(mActiveModeWarden.getClientModeManagers()).thenReturn(Arrays.asList(primaryCmm));
+
+        WifiConfiguration unmanagedConfig = new WifiConfiguration();
+        unmanagedConfig.networkId = 1;
+        unmanagedConfig.setManaged(false);
+        when(mWifiConfigManager.getConfiguredNetwork(1)).thenReturn(unmanagedConfig);
+
+        callback.onWifiSelectionPolicyUpdate(Wifi.WIFI_NETWORK_SELECTION_MANAGED_ONLY);
+        mLooper.dispatchAll();
+
+        verify(primaryCmm).disconnect();
+    }
+
+    @Test
+    public void testWifiDevicePolicyChangeDoesNotDisconnectManagedNetwork() throws Exception {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamlining()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamliningWifiNetworkSelection())
+                .thenReturn(true);
+        ArgumentCaptor<WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback> callbackCaptor =
+                ArgumentCaptor.forClass(
+                        WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback.class);
+
+        mWifiServiceImpl.handleBootCompleted();
+        mLooper.dispatchAll();
+
+        verify(mWifiDevicePolicyChangeManager).handleBootCompleted();
+        verify(mWifiDevicePolicyChangeManager)
+                .registerDevicePolicyUpdateCallback(callbackCaptor.capture());
+        WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback callback =
+                callbackCaptor.getValue();
+
+        ClientModeManager primaryCmm = mock(ClientModeManager.class);
+        WifiInfo wifiInfo = mock(WifiInfo.class);
+        when(wifiInfo.getNetworkId()).thenReturn(1);
+        when(primaryCmm.getConnectionInfo()).thenReturn(wifiInfo);
+        when(mActiveModeWarden.getClientModeManagers()).thenReturn(Arrays.asList(primaryCmm));
+
+        WifiConfiguration managedConfig = new WifiConfiguration();
+        managedConfig.networkId = 1;
+        managedConfig.setManaged(true);
+        when(mWifiConfigManager.getConfiguredNetwork(1)).thenReturn(managedConfig);
+
+        callback.onWifiSelectionPolicyUpdate(Wifi.WIFI_NETWORK_SELECTION_MANAGED_ONLY);
+        mLooper.dispatchAll();
+
+        verify(primaryCmm, never()).disconnect();
+    }
+
+    @Test
+    public void testWifiDevicePolicyChangeNoDisconnectIfPolicyNotManagedOnly() throws Exception {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamlining()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamliningWifiNetworkSelection())
+                .thenReturn(true);
+        ArgumentCaptor<WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback> callbackCaptor =
+                ArgumentCaptor.forClass(
+                        WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback.class);
+        mWifiServiceImpl.handleBootCompleted();
+        mLooper.dispatchAll();
+        verify(mWifiDevicePolicyChangeManager)
+                .registerDevicePolicyUpdateCallback(callbackCaptor.capture());
+        WifiDevicePolicyChangeManager.DevicePolicyUpdateCallback callback =
+                callbackCaptor.getValue();
+
+        ClientModeManager primaryCmm = mock(ClientModeManager.class);
+        WifiInfo wifiInfo = mock(WifiInfo.class);
+        when(wifiInfo.getNetworkId()).thenReturn(1);
+        when(primaryCmm.getConnectionInfo()).thenReturn(wifiInfo);
+        when(mActiveModeWarden.getClientModeManagers()).thenReturn(Arrays.asList(primaryCmm));
+
+        WifiConfiguration unmanagedConfig = new WifiConfiguration();
+        unmanagedConfig.networkId = 1;
+        unmanagedConfig.setManaged(false);
+        when(mWifiConfigManager.getConfiguredNetwork(1)).thenReturn(unmanagedConfig);
+
+        callback.onWifiSelectionPolicyUpdate(Wifi.WIFI_NETWORK_SELECTION_MANAGED_WHEN_AVAILABLE);
+        mLooper.dispatchAll();
+        verify(primaryCmm, never()).disconnect();
+    }
+
+    /**
+     * Verify that registerScanResultInterceptor throws a SecurityException if the caller lacks
+     * NETWORK_SETTINGS permission, and succeeds when the permission is granted.
+     */
+    @Test
+    public void testRegisterScanResultInterceptorPermissionEnforcement() {
+        // 1. Without permission: should throw SecurityException.
+        doThrow(new SecurityException()).when(mContext).enforceCallingOrSelfPermission(
+                eq(android.Manifest.permission.NETWORK_SETTINGS), any());
+        assertThrows(SecurityException.class,
+                () -> mWifiServiceImpl.registerScanResultInterceptor(mScanResultInterceptor));
+
+        // 2. With permission: should succeed and enforce the permission.
+        doNothing().when(mContext).enforceCallingOrSelfPermission(
+                eq(android.Manifest.permission.NETWORK_SETTINGS), any());
+        mWifiServiceImpl.registerScanResultInterceptor(mScanResultInterceptor);
+        verify(mContext, times(2)).enforceCallingOrSelfPermission(
+                eq(android.Manifest.permission.NETWORK_SETTINGS), any());
+    }
+
+    /**
+     * Verify that unregisterScanResultInterceptor throws a SecurityException if the caller lacks
+     * NETWORK_SETTINGS permission, and succeeds when the permission is granted.
+     */
+    @Test
+    public void testUnregisterScanResultInterceptorPermissionEnforcement() {
+        // 1. Without permission: should throw SecurityException.
+        doThrow(new SecurityException()).when(mContext).enforceCallingOrSelfPermission(
+                eq(android.Manifest.permission.NETWORK_SETTINGS), any());
+        assertThrows(SecurityException.class,
+                () -> mWifiServiceImpl.unregisterScanResultInterceptor(mScanResultInterceptor));
+
+        // 2. With permission: should succeed and enforce the permission.
+        doNothing().when(mContext).enforceCallingOrSelfPermission(
+                eq(android.Manifest.permission.NETWORK_SETTINGS), any());
+        mWifiServiceImpl.unregisterScanResultInterceptor(mScanResultInterceptor);
+        verify(mContext, times(2)).enforceCallingOrSelfPermission(
+                eq(android.Manifest.permission.NETWORK_SETTINGS), any());
+    }
+
+    /**
+     * Verify that registering and unregistering a scan result interceptor sets/unsets it in
+     * WifiInjector.
+     */
+    @Test
+    public void testRegisterUnregisterScanResultInterceptorLifecycle() throws Exception {
+        when(mScanResultInterceptor.asBinder()).thenReturn(mAppBinder);
+        mWifiServiceImpl.registerScanResultInterceptor(mScanResultInterceptor);
+        mLooper.dispatchAll();
+        verify(mWifiInjector).setScanResultInterceptor(mScanResultInterceptor);
+
+        when(mWifiInjector.getScanResultInterceptor()).thenReturn(mScanResultInterceptor);
+        mWifiServiceImpl.unregisterScanResultInterceptor(mScanResultInterceptor);
+        mLooper.dispatchAll();
+        verify(mWifiInjector).setScanResultInterceptor(null);
     }
 }

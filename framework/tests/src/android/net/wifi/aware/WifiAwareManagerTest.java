@@ -23,6 +23,7 @@ import static android.net.wifi.aware.WifiAwareNetworkSpecifier.NETWORK_SPECIFIER
 
 import static org.hamcrest.core.IsEqual.equalTo;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -41,6 +42,8 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.net.MacAddress;
 import android.net.wifi.IBooleanListener;
+import android.net.wifi.IMapListener;
+import android.net.wifi.IIntegerListener;
 import android.net.wifi.OuiKeyedData;
 import android.net.wifi.OuiKeyedDataUtil;
 import android.net.wifi.RttManager;
@@ -72,6 +75,7 @@ import java.net.Inet6Address;
 import java.net.UnknownHostException;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -1142,6 +1146,90 @@ public class WifiAwareManagerTest {
         new PublishConfig.Builder().setTtlSec(-10);
     }
 
+    @Test
+    public void testPublishConfigBuilderAutoPairing() {
+        if (SdkLevel.isAtLeastU()) {
+            PublishConfig publishConfig = new PublishConfig.Builder()
+                    .setServiceName("test_service")
+                    .setFrameworkOffloadedPairingEnabled(true)
+                    .build();
+            assertTrue(publishConfig.isFrameworkOffloadedPairingEnabled());
+        } else {
+            assertThrows(
+                    UnsupportedOperationException.class,
+                    () ->
+                            new PublishConfig.Builder()
+                                    .setServiceName("test_service")
+                                    .setFrameworkOffloadedPairingEnabled(true)
+                                    .build());
+        }
+    }
+
+    @Test
+    public void testPublishConfigParcelAutoPairing() {
+        assumeTrue(SdkLevel.isAtLeastU());
+        PublishConfig publishConfig = new PublishConfig.Builder()
+                .setServiceName("test_service")
+                .setFrameworkOffloadedPairingEnabled(true)
+                .build();
+
+        Parcel parcelW = Parcel.obtain();
+        publishConfig.writeToParcel(parcelW, 0);
+        byte[] bytes = parcelW.marshall();
+        parcelW.recycle();
+
+        Parcel parcelR = Parcel.obtain();
+        parcelR.unmarshall(bytes, 0, bytes.length);
+        parcelR.setDataPosition(0);
+        PublishConfig rereadPublishConfig = PublishConfig.CREATOR.createFromParcel(parcelR);
+
+        assertEquals(publishConfig, rereadPublishConfig);
+        assertEquals(publishConfig.hashCode(), rereadPublishConfig.hashCode());
+        assertTrue(rereadPublishConfig.isFrameworkOffloadedPairingEnabled());
+    }
+
+    @Test
+    public void testSubscribeConfigBuilderAutoPairing() {
+        if (SdkLevel.isAtLeastU()) {
+            SubscribeConfig subscribeConfig = new SubscribeConfig.Builder()
+                    .setServiceName("test_service")
+                    .setFrameworkOffloadedPairingEnabled(true)
+                    .build();
+            assertTrue(subscribeConfig.isFrameworkOffloadedPairingEnabled());
+        } else {
+            assertThrows(
+                    UnsupportedOperationException.class,
+                    () ->
+                            new SubscribeConfig.Builder()
+                                    .setServiceName("test_service")
+                                    .setFrameworkOffloadedPairingEnabled(true)
+                                    .build());
+        }
+    }
+
+    @Test
+    public void testSubscribeConfigParcelAutoPairing() {
+        assumeTrue(SdkLevel.isAtLeastU());
+        SubscribeConfig subscribeConfig = new SubscribeConfig.Builder()
+                .setServiceName("test_service")
+                .setFrameworkOffloadedPairingEnabled(true)
+                .build();
+
+        Parcel parcelW = Parcel.obtain();
+        subscribeConfig.writeToParcel(parcelW, 0);
+        byte[] bytes = parcelW.marshall();
+        parcelW.recycle();
+
+        Parcel parcelR = Parcel.obtain();
+        parcelR.unmarshall(bytes, 0, bytes.length);
+        parcelR.setDataPosition(0);
+        SubscribeConfig rereadSubscribeConfig = SubscribeConfig.CREATOR.createFromParcel(parcelR);
+
+        assertEquals(subscribeConfig, rereadSubscribeConfig);
+        assertEquals(subscribeConfig.hashCode(), rereadSubscribeConfig.hashCode());
+        assertTrue(rereadSubscribeConfig.isFrameworkOffloadedPairingEnabled());
+    }
+
     /*
      * Data-path tests
      */
@@ -2136,6 +2224,22 @@ public class WifiAwareManagerTest {
     }
 
     @Test
+    public void testInitiateNanPairingSetupRequestInternal() throws Exception {
+        final int clientId = 4565;
+        final int sessionId = 123;
+        final int peerId = 873;
+        final PeerHandle peerHandle = new PeerHandle(peerId);
+        final String password = "password";
+        final String alias = "alias";
+
+        mDut.initiateNanPairingSetupRequestInternal(clientId, sessionId, peerHandle, password,
+                alias, Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128);
+        verify(mockAwareService).initiateNanPairingSetupRequestInternal(eq(clientId), eq(sessionId),
+                eq(peerId), eq(password), eq(alias),
+                eq(Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128));
+    }
+
+    @Test
     public void testSetOpportunisticMode() throws RemoteException {
         mDut.setOpportunisticModeEnabled(true);
         verify(mockAwareService).setOpportunisticModeEnabled(anyString(), eq(true));
@@ -2158,6 +2262,64 @@ public class WifiAwareManagerTest {
                 .setServiceName("TestService")
                 .setEgressDistanceMm(1000)
                 .setIngressDistanceMm(100)
+                .build();
+        config.assertValid(mCharacteristics, true);
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testPublishConfigAssertValidAwarePairingNotSupported_pairingConfig() {
+        assumeTrue(SdkLevel.isAtLeastU());
+        when(mCharacteristics.isAwarePairingSupported()).thenReturn(false);
+        AwarePairingConfig pairingConfig = new AwarePairingConfig.Builder()
+                .setPairingCacheEnabled(true)
+                .setPairingSetupEnabled(true)
+                .setPairingVerificationEnabled(true)
+                .setBootstrappingMethods(AwarePairingConfig.PAIRING_BOOTSTRAPPING_OPPORTUNISTIC)
+                .setSupportedCipherSuites(WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128)
+                .build();
+        PublishConfig config = new PublishConfig.Builder()
+                .setServiceName("TestService")
+                .setPairingConfig(pairingConfig)
+                .build();
+        config.assertValid(mCharacteristics, true);
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testPublishConfigAssertValidAwarePairingNotSupported_offloadPairing() {
+        assumeTrue(SdkLevel.isAtLeastU());
+        when(mCharacteristics.isAwarePairingSupported()).thenReturn(false);
+        PublishConfig config = new PublishConfig.Builder()
+                .setServiceName("TestService")
+                .setFrameworkOffloadedPairingEnabled(true)
+                .build();
+        config.assertValid(mCharacteristics, true);
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testSubscribeConfigAssertValidAwarePairingNotSupported_pairingConfig() {
+        assumeTrue(SdkLevel.isAtLeastU());
+        when(mCharacteristics.isAwarePairingSupported()).thenReturn(false);
+        AwarePairingConfig pairingConfig = new AwarePairingConfig.Builder()
+                .setPairingCacheEnabled(true)
+                .setPairingSetupEnabled(true)
+                .setPairingVerificationEnabled(true)
+                .setBootstrappingMethods(AwarePairingConfig.PAIRING_BOOTSTRAPPING_OPPORTUNISTIC)
+                .setSupportedCipherSuites(WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128)
+                .build();
+        SubscribeConfig config = new SubscribeConfig.Builder()
+                .setServiceName("TestService")
+                .setPairingConfig(pairingConfig)
+                .build();
+        config.assertValid(mCharacteristics, true);
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testSubscribeConfigAssertValidAwarePairingNotSupported_offloadPairing() {
+        assumeTrue(SdkLevel.isAtLeastU());
+        when(mCharacteristics.isAwarePairingSupported()).thenReturn(false);
+        SubscribeConfig config = new SubscribeConfig.Builder()
+                .setServiceName("TestService")
+                .setFrameworkOffloadedPairingEnabled(true)
                 .build();
         config.assertValid(mCharacteristics, true);
     }
@@ -2276,5 +2438,52 @@ public class WifiAwareManagerTest {
         mDut.attachOffload(new SynchronousExecutor(), mockCallback);
         verify(mockAwareService).connect(any(), any(), any(), clientProxyCallback.capture(),
                 isNull(), eq(false), any(), eq(true));
+    }
+
+    @Test
+    public void testGetPairedDevicesPrivileged() throws Exception {
+        Consumer<Map<String, List<String>>> resultCallback = mock(Consumer.class);
+        ArgumentCaptor<IMapListener> listenerCaptor = ArgumentCaptor.forClass(IMapListener.class);
+
+        mDut.getPairedDevicesPrivileged(new SynchronousExecutor(), resultCallback);
+
+        verify(mockAwareService).getPairedDevicesPrivileged(listenerCaptor.capture());
+        Map<String, List<String>> expectedMap = Collections.singletonMap("packageName",
+                Collections.singletonList("pairedAlias"));
+        listenerCaptor.getValue().onResult(expectedMap);
+        verify(resultCallback).accept(expectedMap);
+
+        // Null checks
+        assertThrows(NullPointerException.class, () ->
+            mDut.getPairedDevicesPrivileged(null, resultCallback));
+        assertThrows(NullPointerException.class, () ->
+            mDut.getPairedDevicesPrivileged(new SynchronousExecutor(), null));
+    }
+
+    @Test
+    public void testRemovePairedDevicePrivileged() throws Exception {
+        Consumer<Integer> callback = mock(Consumer.class);
+        mDut.removePairedDevicePrivileged("packageName", "alias", new SynchronousExecutor(),
+                callback);
+
+        ArgumentCaptor<IIntegerListener> listenerCaptor = ArgumentCaptor
+                .forClass(IIntegerListener.class);
+        verify(mockAwareService).removePairedDevicePrivileged(eq("packageName"), eq("alias"),
+                listenerCaptor.capture());
+
+        listenerCaptor.getValue().onResult(5);
+        verify(callback).accept(5);
+    }
+
+    @Test
+    public void testRemovePairedDevicePrivilegedParameters() {
+        Consumer<Integer> callback = mock(Consumer.class);
+        assertThrows(NullPointerException.class, () ->
+            mDut.removePairedDevicePrivileged(null, "alias", new SynchronousExecutor(), callback));
+        assertThrows(NullPointerException.class, () ->
+            mDut.removePairedDevicePrivileged("packageName", "alias", null, callback));
+        assertThrows(NullPointerException.class, () ->
+            mDut.removePairedDevicePrivileged("packageName", "alias", new SynchronousExecutor(),
+                    null));
     }
 }

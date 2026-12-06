@@ -21,7 +21,6 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.wifi.aware.IWifiAwareManager;
 import android.net.wifi.aware.WifiAwareManager;
-import android.net.wifi.flags.Flags;
 import android.net.wifi.p2p.IWifiP2pManager;
 import android.net.wifi.p2p.WifiP2pManager;
 import android.net.wifi.rtt.IWifiRttManager;
@@ -32,8 +31,6 @@ import android.net.wifi.util.Environment;
 
 /**
  * Class for performing registration for all Wifi services.
- *
- * @hide
  */
 @SystemApi
 public class WifiFrameworkInitializer {
@@ -119,7 +116,7 @@ public class WifiFrameworkInitializer {
                     return new RttManager(context, wifiRttManager);
                 }
         );
-        if (Flags.usd() && Environment.isSdkAtLeastB()) {
+        if (Environment.isSdkAtLeastB()) {
             SystemServiceRegistry.registerContextAwareService(
                     Context.WIFI_USD_SERVICE,
                     UsdManager.class, (context, serviceBinder) -> {

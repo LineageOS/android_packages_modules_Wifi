@@ -33,6 +33,7 @@ import android.net.wifi.ScanResult;
 import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiConfiguration.NetworkSelectionStatus;
 import android.net.wifi.WifiConfiguration.NetworkSelectionStatus.DisableReasonInfo;
+import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiSsid;
 import android.util.ArraySet;
 import android.util.LocalLog;
@@ -74,7 +75,7 @@ public class WifiBlocklistMonitorTest extends WifiBaseTest {
     private static final long TEST_ELAPSED_UPDATE_NETWORK_SELECTION_TIME_MILLIS = 29457631;
     private static final int TEST_GOOD_RSSI = -50;
     private static final int TEST_SUFFICIENT_RSSI = -67;
-    private static final int MIN_RSSI_DIFF_TO_UNBLOCK_BSSID = 5;
+    private static final int MIN_RSSI_DIFF_TO_UNBLOCK_BSSID = 10;
     private static final int TEST_FRAMEWORK_BLOCK_REASON =
             WifiBlocklistMonitor.REASON_FRAMEWORK_DISCONNECT_MBO_OCE;
     private static final int TEST_L2_FAILURE = WifiBlocklistMonitor.REASON_ASSOCIATION_REJECTION;
@@ -148,6 +149,7 @@ public class WifiBlocklistMonitorTest extends WifiBaseTest {
     @Mock private WifiScoreCard.PerNetwork mPerNetwork;
     @Mock private WifiScoreCard.NetworkConnectionStats mRecentStats;
     @Mock private WifiGlobals mWifiGlobals;
+    @Mock private ActiveModeWarden mActiveModeWarden;
 
     private MockResources mResources;
     private WifiBlocklistMonitor mWifiBlocklistMonitor;
@@ -259,6 +261,7 @@ public class WifiBlocklistMonitorTest extends WifiBaseTest {
                 mWifiLastResortWatchdog, mClock, mLocalLog, mWifiScoreCard, mScoringParams,
                 mWifiMetrics, mWifiPermissionsUtil, mWifiGlobals);
         mWifiBlocklistMonitor.setScanRequestProxy(mScanRequestProxy);
+        mWifiBlocklistMonitor.setActiveModeWarden(mActiveModeWarden);
     }
 
     private void verifyAddTestBssidToBlocklist() {
@@ -337,36 +340,6 @@ public class WifiBlocklistMonitorTest extends WifiBaseTest {
         // BASE_BLOCKLIST_DURATION
         when(mClock.getWallClockMillis()).thenReturn(BASE_BLOCKLIST_DURATION + 1);
         assertEquals(0, mWifiBlocklistMonitor.updateAndGetBssidBlocklist().size());
-    }
-
-    /**
-     * Verify that updateAndGetBssidBlocklist(ssid) updates firmware roaming configuration
-     * if a BSSID that belongs to the ssid is removed from blocklist.
-     */
-    @Test
-    public void testBssidRemovalUpdatesFirmwareConfiguration() {
-        verifyAddTestBssidToBlocklist();
-        when(mClock.getWallClockMillis()).thenReturn(BASE_BLOCKLIST_DURATION + 1);
-        assertEquals(0, mWifiBlocklistMonitor
-                .updateAndGetBssidBlocklistForSsids(Set.of(TEST_SSID_1),
-                        Collections.EMPTY_SET).size());
-        verify(mWifiConnectivityHelper).setFirmwareRoamingConfiguration(eq(new ArrayList<>()),
-                eq(new ArrayList<>()));
-    }
-
-    /**
-     * Verify that updateAndGetBssidBlocklist(ssid) does not update firmware roaming configuration
-     * if there are no BSSIDs belonging to the ssid removed from blocklist.
-     */
-    @Test
-    public void testBssidRemovalNotUpdateFirmwareConfiguration() {
-        verifyAddTestBssidToBlocklist();
-        when(mClock.getWallClockMillis()).thenReturn(BASE_BLOCKLIST_DURATION + 1);
-        assertEquals(0, mWifiBlocklistMonitor
-                .updateAndGetBssidBlocklistForSsids(Set.of(TEST_SSID_2),
-                        Collections.EMPTY_SET).size());
-        verify(mWifiConnectivityHelper, never()).setFirmwareRoamingConfiguration(
-                eq(new ArrayList<>()), eq(new ArrayList<>()));
     }
 
     /**
@@ -737,6 +710,17 @@ public class WifiBlocklistMonitorTest extends WifiBaseTest {
     }
 
     /**
+     * Verify that noteL2ConnectionEstablished updates the connection timestamp.
+     */
+    @Test
+    public void testNoteL2ConnectionEstablished() {
+        long timestamp = 123456L;
+        when(mClock.getWallClockMillis()).thenReturn(timestamp);
+        mWifiBlocklistMonitor.noteL2ConnectionEstablished(TEST_BSSID_1, TEST_SSID_1);
+        verify(mWifiScoreCard).setBssidConnectionTimestampMs(TEST_SSID_1, TEST_BSSID_1, timestamp);
+    }
+
+    /**
      * Verify that handleDhcpProvisioningSuccess resets appropriate blocklist streak counts.
      */
     @Test
@@ -988,10 +972,14 @@ public class WifiBlocklistMonitorTest extends WifiBaseTest {
     @Test
     public void testBssidBlocklistMonitorLoggerSize() {
         int loggerMaxSize = 60;
-        for (int i = 0; i < loggerMaxSize; i++) {
+        when(mWifiConnectivityHelper.setFirmwareRoamingConfiguration(
+            any(), any())).thenReturn(true);
+        for (int i = 0; i < loggerMaxSize / 2; i++) {
             verifyAddTestBssidToBlocklist();
+            // Expect 1 line for clearing the blocklist, and another line for updating firmware
+            // roaming configuration.
             mWifiBlocklistMonitor.clearBssidBlocklist();
-            assertEquals(i + 1, mWifiBlocklistMonitor.getBssidBlocklistMonitorLoggerSize());
+            assertEquals(i * 2 + 2, mWifiBlocklistMonitor.getBssidBlocklistMonitorLoggerSize());
         }
         verifyAddTestBssidToBlocklist();
         mWifiBlocklistMonitor.clearBssidBlocklist();
@@ -1024,6 +1012,10 @@ public class WifiBlocklistMonitorTest extends WifiBaseTest {
     @Test
     public void testHandleNetworkRemovedResetsState() {
         verifyAddMultipleBssidsToBlocklist();
+
+        // Verify that handleNetworkRemoved does not crash for null SSID.
+        mWifiBlocklistMonitor.handleNetworkRemoved(null);
+        verify(mWifiScoreCard, never()).resetBssidBlocklistStreakForSsid(anyString());
 
         // Clear the blocklist for SSID 1.
         mWifiBlocklistMonitor.handleNetworkRemoved(TEST_SSID_1);
@@ -1319,6 +1311,10 @@ public class WifiBlocklistMonitorTest extends WifiBaseTest {
     }
 
     private List<Integer> simulateRssiUpdate(String bssid, int rssi) {
+        return simulateRssiUpdate(bssid, rssi, Collections.emptySet());
+    }
+
+    private List<Integer> simulateRssiUpdate(String bssid, int rssi, Set<String> connectedBssids) {
         ScanDetail scanDetail = mock(ScanDetail.class);
         ScanResult scanResult = mock(ScanResult.class);
         scanResult.BSSID = bssid;
@@ -1326,7 +1322,7 @@ public class WifiBlocklistMonitorTest extends WifiBaseTest {
         when(scanDetail.getScanResult()).thenReturn(scanResult);
         List<ScanDetail> scanDetails = new ArrayList<>();
         scanDetails.add(scanDetail);
-        return mWifiBlocklistMonitor.tryEnablingBlockedBssids(scanDetails);
+        return mWifiBlocklistMonitor.tryEnablingBlockedBssids(scanDetails, connectedBssids);
     }
 
     /**
@@ -1411,6 +1407,47 @@ public class WifiBlocklistMonitorTest extends WifiBaseTest {
         assertTrue(mWifiBlocklistMonitor.updateAndGetBssidBlocklist().contains(TEST_BSSID_1));
 
         List<Integer> enabledNetworks = simulateRssiUpdate(TEST_BSSID_1, TEST_SUFFICIENT_RSSI);
+        assertTrue(enabledNetworks.isEmpty());
+        assertTrue(mWifiBlocklistMonitor.updateAndGetBssidBlocklist().contains(TEST_BSSID_1));
+    }
+
+    /**
+     * Verify that a connected BSSID is not removed from the blocklist even if RSSI improves.
+     */
+    @Test
+    public void testDoNotUnblockConnectedBssid() {
+        WifiConfiguration config = WifiConfigurationTestUtil.createPskNetwork(TEST_SSID_1);
+        when(mClock.getWallClockMillis()).thenReturn(0L);
+        // verify TEST_BSSID_1 is blocked
+        mWifiBlocklistMonitor.handleBssidConnectionFailure(
+                TEST_BSSID_1, config, WifiBlocklistMonitor.REASON_EAP_FAILURE,
+                TEST_SUFFICIENT_RSSI - MIN_RSSI_DIFF_TO_UNBLOCK_BSSID);
+        assertTrue(mWifiBlocklistMonitor.updateAndGetBssidBlocklist().contains(TEST_BSSID_1));
+
+        // verify TEST_BSSID_1 is NOT removed from the blocklist if it is connected
+        Set<String> connectedBssids = new ArraySet<>();
+        connectedBssids.add(TEST_BSSID_1);
+        List<Integer> enabledNetworks = simulateRssiUpdate(TEST_BSSID_1, TEST_SUFFICIENT_RSSI,
+                connectedBssids);
+        assertTrue(enabledNetworks.isEmpty());
+        assertTrue(mWifiBlocklistMonitor.updateAndGetBssidBlocklist().contains(TEST_BSSID_1));
+    }
+
+    /**
+     * Verify that invalid signal level is ignored during RSSI improvement check.
+     */
+    @Test
+    public void testIgnoreInvalidSignalLevel() {
+        WifiConfiguration config = WifiConfigurationTestUtil.createPskNetwork(TEST_SSID_1);
+        when(mClock.getWallClockMillis()).thenReturn(0L);
+        // verify TEST_BSSID_1 is blocked
+        mWifiBlocklistMonitor.handleBssidConnectionFailure(
+                TEST_BSSID_1, config, WifiBlocklistMonitor.REASON_EAP_FAILURE,
+                TEST_SUFFICIENT_RSSI - MIN_RSSI_DIFF_TO_UNBLOCK_BSSID);
+        assertTrue(mWifiBlocklistMonitor.updateAndGetBssidBlocklist().contains(TEST_BSSID_1));
+
+        // verify TEST_BSSID_1 is NOT removed from the blocklist if signal level is invalid
+        List<Integer> enabledNetworks = simulateRssiUpdate(TEST_BSSID_1, 0);
         assertTrue(enabledNetworks.isEmpty());
         assertTrue(mWifiBlocklistMonitor.updateAndGetBssidBlocklist().contains(TEST_BSSID_1));
     }
@@ -1779,6 +1816,7 @@ public class WifiBlocklistMonitorTest extends WifiBaseTest {
                     mWifiLastResortWatchdog, mClock, mLocalLog, mWifiScoreCard, mScoringParams,
                     mWifiMetrics, mWifiPermissionsUtil, mWifiGlobals);
             mWifiBlocklistMonitor.setScanRequestProxy(mScanRequestProxy);
+            mWifiBlocklistMonitor.setActiveModeWarden(mActiveModeWarden);
 
             // Verify that the threshold is updated in the copied version
             assertEquals(newThreshold, mWifiBlocklistMonitor.getNetworkSelectionDisableThreshold(
@@ -1903,5 +1941,65 @@ public class WifiBlocklistMonitorTest extends WifiBaseTest {
         assertTrue(blocklist.contains(TEST_BSSID_3));
         assertTrue(blocklist.contains(bssid4));
         assertEquals(3, blocklist.size());
+    }
+
+    /**
+     * Verify that clearBssidBlocklistForSsid updates firmware roaming configuration.
+     */
+    @Test
+    public void testClearBssidBlocklistForSsidUpdatesFirmwareConfig() {
+        // Setup connected network info
+        ClientModeManager clientModeManager = mock(ClientModeManager.class);
+        WifiInfo wifiInfo = mock(WifiInfo.class);
+        when(clientModeManager.isConnected()).thenReturn(true);
+        when(clientModeManager.getConnectionInfo()).thenReturn(wifiInfo);
+        when(wifiInfo.getSSID()).thenReturn(TEST_SSID_1);
+        when(wifiInfo.getBSSID()).thenReturn(TEST_BSSID_2);
+        when(mActiveModeWarden.getInternetConnectivityClientModeManagers())
+                .thenReturn(Collections.singletonList(clientModeManager));
+
+        // Block TEST_BSSID_1 for TEST_SSID_1
+        WifiConfiguration config = WifiConfigurationTestUtil.createPskNetwork(TEST_SSID_1);
+        mWifiBlocklistMonitor.handleBssidConnectionFailure(
+                TEST_BSSID_1, config,
+                WifiBlocklistMonitor.REASON_AP_UNABLE_TO_HANDLE_NEW_STA, TEST_GOOD_RSSI);
+        assertTrue(mWifiBlocklistMonitor.updateAndGetBssidBlocklist().contains(TEST_BSSID_1));
+
+        // Clear blocklist for TEST_SSID_1
+        mWifiBlocklistMonitor.clearBssidBlocklistForSsid(TEST_SSID_1);
+
+        // Verify that firmware roaming configuration is updated with empty blocklist
+        verify(mWifiConnectivityHelper).setFirmwareRoamingConfiguration(
+                eq(new ArrayList<>()), eq(new ArrayList<>()));
+    }
+
+    /**
+     * Verify that clearBssidBlocklist updates firmware roaming configuration.
+     */
+    @Test
+    public void testClearBssidBlocklistUpdatesFirmwareConfig() {
+        // Setup connected network info
+        ClientModeManager clientModeManager = mock(ClientModeManager.class);
+        WifiInfo wifiInfo = mock(WifiInfo.class);
+        when(clientModeManager.isConnected()).thenReturn(true);
+        when(clientModeManager.getConnectionInfo()).thenReturn(wifiInfo);
+        when(wifiInfo.getSSID()).thenReturn(TEST_SSID_1);
+        when(wifiInfo.getBSSID()).thenReturn(TEST_BSSID_2);
+        when(mActiveModeWarden.getInternetConnectivityClientModeManagers())
+                .thenReturn(Collections.singletonList(clientModeManager));
+
+        // Block TEST_BSSID_1 for TEST_SSID_1
+        WifiConfiguration config = WifiConfigurationTestUtil.createPskNetwork(TEST_SSID_1);
+        mWifiBlocklistMonitor.handleBssidConnectionFailure(
+                TEST_BSSID_1, config,
+                WifiBlocklistMonitor.REASON_AP_UNABLE_TO_HANDLE_NEW_STA, TEST_GOOD_RSSI);
+        assertTrue(mWifiBlocklistMonitor.updateAndGetBssidBlocklist().contains(TEST_BSSID_1));
+
+        // Clear all blocklist
+        mWifiBlocklistMonitor.clearBssidBlocklist();
+
+        // Verify that firmware roaming configuration is updated with empty blocklist
+        verify(mWifiConnectivityHelper).setFirmwareRoamingConfiguration(
+                eq(new ArrayList<>()), eq(new ArrayList<>()));
     }
 }

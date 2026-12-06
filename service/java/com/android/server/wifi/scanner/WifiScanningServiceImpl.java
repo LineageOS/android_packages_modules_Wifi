@@ -24,6 +24,7 @@ import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
+import android.content.AttributionSource;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -139,6 +140,13 @@ public class WifiScanningServiceImpl extends IWifiScanner.Stub {
                 Build.VERSION_CODES.UPSIDE_DOWN_CAKE, uid);
     }
 
+    private boolean shouldSuppressScanDueToLowLatencyD2d(int callingUid,
+            WifiScanner.ScanSettings settings) {
+        boolean isEmergencyScan = settings != null ? settings.ignoreLocationSettings : false;
+        return mWifiInjector.getScanRequestProxy().shouldSuppressScanDueToLowLatencyD2d(
+                callingUid, isEmergencyScan);
+    }
+
     @Override
     public Bundle getAvailableChannels(@WifiBand int band, String packageName,
             @Nullable String attributionTag, Bundle extras) {
@@ -152,7 +160,10 @@ public class WifiScanningServiceImpl extends IWifiScanner.Stub {
             }
         } else {
             mWifiPermissionsUtil.enforceNearbyDevicesPermission(
-                    extras.getParcelable(WifiManager.EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE),
+                    SdkLevel.isAtLeastT() ?
+                        extras.getParcelable(WifiManager.EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE,
+                            AttributionSource.class)
+                        : extras.getParcelable(WifiManager.EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE),
                     true, TAG + " getAvailableChannels");
         }
         ChannelSpec[][] channelSpecs = mWifiThreadRunner.call(() -> {
@@ -296,6 +307,12 @@ public class WifiScanningServiceImpl extends IWifiScanner.Stub {
             notifyFailure(listener, WifiScanner.REASON_NOT_AUTHORIZED, "Not authorized");
             return;
         }
+        if (shouldSuppressScanDueToLowLatencyD2d(uid, settings)) {
+            localLog("startBackgroundScan: suppressed due to low latency D2D scan");
+            // TODO: Add a new reason code for this.
+            notifyFailure(listener, WifiScanner.REASON_UNSPECIFIED, "Low latency D2D scan");
+            return;
+        }
         mWifiThreadRunner.post(() -> {
             ExternalClientInfo client = (ExternalClientInfo) mClients.get(listener);
             if (client == null) {
@@ -393,6 +410,12 @@ public class WifiScanningServiceImpl extends IWifiScanner.Stub {
             localLog("startScan: failed to authorize app: " + packageName + " uid "
                     + uid + " AttributionTag " + featureId);
             notifyFailure(listener, WifiScanner.REASON_NOT_AUTHORIZED, "Not authorized");
+            return;
+        }
+        if (shouldSuppressScanDueToLowLatencyD2d(uid, settings)) {
+            localLog("startScan: suppressed due to low latency D2D scan");
+            // TODO: Add a new reason code for this.
+            notifyFailure(listener, WifiScanner.REASON_UNSPECIFIED, "Low latency D2D scan");
             return;
         }
         mLastCallerInfoManager.put(WifiManager.API_WIFI_SCANNER_START_SCAN, Process.myTid(),
@@ -497,6 +520,12 @@ public class WifiScanningServiceImpl extends IWifiScanner.Stub {
             localLog("startPnoScan: failed to authorize app: " + packageName + " uid "
                     + uid + " AttributionTag " + featureId);
             notifyFailure(listener, WifiScanner.REASON_NOT_AUTHORIZED, "Not authorized");
+            return;
+        }
+        if (shouldSuppressScanDueToLowLatencyD2d(uid, scanSettings)) {
+            localLog("startPnoScan: suppressed due to low latency D2D scan");
+            // TODO: Add a new reason code for this.
+            notifyFailure(listener, WifiScanner.REASON_UNSPECIFIED, "Low latency D2D scan");
             return;
         }
         mWifiThreadRunner.post(() -> {
@@ -688,6 +717,7 @@ public class WifiScanningServiceImpl extends IWifiScanner.Stub {
     private final LastCallerInfoManager mLastCallerInfoManager;
     private final DeviceConfigFacade mDeviceConfigFacade;
     private final WifiGlobals mWifiGlobals;
+    private final WifiInjector mWifiInjector;
 
     private AtomicBoolean mVerboseLoggingEnabled = new AtomicBoolean(false);
 
@@ -714,6 +744,7 @@ public class WifiScanningServiceImpl extends IWifiScanner.Stub {
         mWifiManager = mContext.getSystemService(WifiManager.class);
         mPreviousSchedule = null;
         mLastCallerInfoManager = wifiInjector.getLastCallerInfoManager();
+        mWifiInjector = wifiInjector;
     }
 
     public void startService() {
@@ -2336,21 +2367,21 @@ public class WifiScanningServiceImpl extends IWifiScanner.Stub {
                 ClientInfo ci = entry.clientInfo;
                 ScanSettings settings = entry.settings;
 
-                for (ScanResult result : results) {
+                for (ScanResult result : copyResults) {
                     if (mBackgroundScheduler.shouldReportFullScanResultForSettings(
                             result, bucketsScanned, settings)) {
 
                         matchedResults.add(result);
                     }
-                    entry.clientInfo.reportEvent((listener) -> {
-                        try {
-                            listener.onFullResults(
-                                    new ParceledListSlice<>(new ArrayList<>(matchedResults)));
-                        } catch (RemoteException e) {
-                            loge("Failed to call onFullResults: " + ci);
-                        }
-                    });
                 }
+                entry.clientInfo.reportEvent((listener) -> {
+                    try {
+                        listener.onFullResults(
+                                new ParceledListSlice<>(new ArrayList<>(matchedResults)));
+                    } catch (RemoteException e) {
+                        loge("Failed to call onFullResults: " + ci);
+                    }
+                });
                 matchedResults.clear();
             }
         }

@@ -47,6 +47,7 @@ import android.util.Log;
 
 import com.android.modules.utils.build.SdkLevel;
 import com.android.server.wifi.util.HalAidlUtil;
+import com.android.server.wifi.WifiInjector;
 
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
@@ -275,7 +276,9 @@ public class WifiRttControllerAidlImpl implements IWifiRttController {
                 responderLocation = null;
                 Log.e(TAG, "ResponderLocation: lci/lcr parser failed exception -- " + e);
             }
-            if (rttResult.successNumber <= 1 && rttResult.distanceSdInMm != 0) {
+            if (rttResult.successNumber <= 1 && rttResult.distanceSdInMm != 0
+                    && rttResult.type != RttType.TWO_SIDED_11AZ_NTB
+                    && rttResult.type != RttType.TWO_SIDED_11AZ_NTB_SECURE) {
                 if (mVerboseLoggingEnabled) {
                     Log.w(TAG, "postProcessResults: non-zero distance stdev with 0||1 num "
                             + "samples!? result=" + rttResult);
@@ -576,6 +579,13 @@ public class WifiRttControllerAidlImpl implements IWifiRttController {
         }
         halRttConfig.secureConfig.pasnConfig.baseAkm = baseAkm;
         halRttConfig.secureConfig.pasnConfig.cipherSuite = cipherSuite;
+        try {
+            halRttConfig.secureConfig.pasnConfig.pmkid =
+                    WifiInjector.getInstance().getSupplicantStaIfaceHal().getPmkid(
+                            MacAddress.fromBytes(halRttConfig.addr));
+        } catch (IllegalArgumentException e) {
+            Log.e(TAG, "Invalid MAC address for PMKID: " + e.getMessage());
+        }
         halRttConfig.secureConfig.pasnComebackCookie = pasnConfig.getPasnComebackCookie();
         // Upgrade to IEEE 802.11az NTB secure ranging.
         halRttConfig.type = RttType.TWO_SIDED_11AZ_NTB_SECURE;

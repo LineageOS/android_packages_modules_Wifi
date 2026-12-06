@@ -16,6 +16,7 @@
 
 package android.net.wifi;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.compat.annotation.UnsupportedAppUsage;
@@ -39,6 +40,7 @@ import java.util.Arrays;
  */
 public final class WifiSsid implements Parcelable {
     private final byte[] mBytes;
+    private String mDecodedSsid;
 
     /**
      * Creates a WifiSsid from the raw bytes. If the byte array is null, creates an empty WifiSsid
@@ -75,8 +77,8 @@ public final class WifiSsid implements Parcelable {
     /**
      * Create a UTF-8 WifiSsid from unquoted plaintext. If the text is null, return an
      * empty WifiSsid object which will return an empty byte array and empty text.
-     * @hide
      */
+    @Hide
     @NonNull
     public static WifiSsid fromUtf8Text(@Nullable CharSequence utf8Text) {
         if (utf8Text == null) {
@@ -89,8 +91,8 @@ public final class WifiSsid implements Parcelable {
      * If the SSID is encoded with UTF-8, this method returns the decoded SSID as plaintext.
      * Otherwise, it returns {@code null}.
      * @return the SSID
-     * @hide
      */
+    @Hide
     @Nullable
     public CharSequence getUtf8Text() {
         return decodeSsid(mBytes, StandardCharsets.UTF_8);
@@ -102,8 +104,8 @@ public final class WifiSsid implements Parcelable {
      * and empty text.
      * @throws IllegalArgumentException if the string is unquoted but not hexadecimal,
      *                                  or if the hexadecimal string is odd-length.
-     * @hide
      */
+    @Hide
     @NonNull
     public static WifiSsid fromString(@Nullable String string) {
         if (string == null) {
@@ -127,11 +129,18 @@ public final class WifiSsid implements Parcelable {
     @Override
     @NonNull
     public String toString() {
-        String utf8String = decodeSsid(mBytes, StandardCharsets.UTF_8);
-        if (TextUtils.isEmpty(utf8String)) {
-            return HexEncoding.encodeToString(mBytes, false /* upperCase */);
+        if (mDecodedSsid != null) {
+            return mDecodedSsid;
         }
-        return "\"" + utf8String + "\"";
+        String utf8String = decodeSsid(mBytes, StandardCharsets.UTF_8);
+        String decoded;
+        if (TextUtils.isEmpty(utf8String)) {
+            decoded = HexEncoding.encodeToString(mBytes, false /* upperCase */);
+        } else {
+            decoded = "\"" + utf8String + "\"";
+        }
+        mDecodedSsid = decoded;
+        return decoded;
     }
 
     /**
@@ -200,24 +209,24 @@ public final class WifiSsid implements Parcelable {
 
     /**
      * Use {@link #getBytes()} instead.
-     * @hide
      */
+    @Hide
     // TODO(b/231433398): add maxTargetSdk = Build.VERSION_CODES.S
     @UnsupportedAppUsage(publicAlternatives = "{@link #getBytes()}")
     public final ByteArrayOutputStream octets = new ByteArrayOutputStream(32);
 
     /**
      * Use {@link android.net.wifi.WifiManager#UNKNOWN_SSID} instead.
-     * @hide
      */
+    @Hide
     // TODO(b/231433398): add maxTargetSdk = Build.VERSION_CODES.S
     @UnsupportedAppUsage(publicAlternatives = "{@link android.net.wifi.WifiManager#UNKNOWN_SSID}")
     public static final String NONE = WifiManager.UNKNOWN_SSID;
 
     /**
      * Use {@link #fromBytes(byte[])} instead.
-     * @hide
      */
+    @Hide
     // TODO(b/231433398): add maxTargetSdk = Build.VERSION_CODES.S
     @UnsupportedAppUsage(publicAlternatives = "{@link #fromBytes(byte[])}")
     public static WifiSsid createFromAsciiEncoded(String asciiEncoded) {
@@ -226,8 +235,8 @@ public final class WifiSsid implements Parcelable {
 
     /**
      * Use {@link #getBytes()} instead.
-     * @hide
      */
+    @Hide
     // TODO(b/231433398): add maxTargetSdk = Build.VERSION_CODES.S
     @UnsupportedAppUsage(publicAlternatives = "{@link #getBytes()}")
     public byte[] getOctets() {

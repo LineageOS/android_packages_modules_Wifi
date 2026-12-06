@@ -32,7 +32,6 @@ filegroup {
         "java/**/*.java",
         "java/**/*.logtags",
         ":framework-wifi-service-shared-srcs",
-        ":statslog-wifi-java-gen",
         ":coex-table-parser",
     ],
 }
@@ -90,14 +89,14 @@ java_library {
         "android.hardware.wifi-V1.5-java",
         "android.hardware.wifi-V1.6-java",
         // AIDL hostapd implementation
-        "android.hardware.wifi.hostapd-V3-java",
+        "android.hardware.wifi.hostapd-V4-java",
         // HIDL hostapd implementation
         "android.hardware.wifi.hostapd-V1.0-java",
         "android.hardware.wifi.hostapd-V1.1-java",
         "android.hardware.wifi.hostapd-V1.2-java",
         "android.hardware.wifi.hostapd-V1.3-java",
         // AIDL supplicant implementation
-        "android.hardware.wifi.supplicant-V5-java",
+        "android.hardware.wifi.supplicant-V6-java",
         // HIDL supplicant implementation
         "android.hardware.wifi.supplicant-V1.0-java",
         "android.hardware.wifi.supplicant-V1.1-java",
@@ -129,6 +128,9 @@ java_library {
         "telephony_flags_core_java_exported_lib",
         "net-utils-service-wifi",
         "android.multiuser.flags-aconfig-java-export",
+        "wifi_aconfig_flags_lib",
+        "device_policy_aconfig_flags_java_export",
+        "statslog-wifi",
     ],
     apex_available: ["com.android.wifi"],
 }
@@ -148,10 +150,7 @@ java_library {
         // The profile is updated monthly with the bootclasspath/system_server
         // profiles based on the data from Dogfooders, and before mainline
         // releases. go/boot-image-profiles.
-        profile: select(release_flag("RELEASE_SERVICE_WIFI_SPEED_PROFILE_ART_COMPILATION"), {
-            true: "art-profile",
-            false: "",
-        }),
+        profile: "art-profile",
     },
 
     // need to include `libs` so that Soong doesn't complain about missing classes after jarjaring
@@ -182,13 +181,18 @@ java_library {
 
 // Statsd auto-generated code
 // ============================================================
-genrule {
-    name: "statslog-wifi-java-gen",
-    tools: ["stats-log-api-gen"],
-    cmd: "$(location stats-log-api-gen) --java $(out) --module wifi " +
-        " --javaPackage com.android.server.wifi.proto --javaClass WifiStatsLog" +
-        " --minApiLevel 30",
-    out: ["com/android/server/wifi/proto/WifiStatsLog.java"],
+java_stats_log_library {
+    name: "statslog-wifi",
+    module_name: "wifi",
+    package_name: "com.android.server.wifi.proto",
+    class_name: "WifiStatsLog",
+    sdk_version: "module_current",
+    libs: ["framework-statsd.stubs.module_lib"],
+    min_sdk_version: "31",
+    apex_available: [
+        "com.android.wifi",
+        "test_com.android.wifi",
+    ],
 }
 
 // Prebuilt for the wifi.rc file.

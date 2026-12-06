@@ -68,14 +68,20 @@ import android.annotation.AnyThread;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.net.MacAddress;
+import android.net.wifi.IWifiScanResultInterceptor;
+import android.net.wifi.MloLink;
 import android.net.wifi.ScanResult;
 import android.net.wifi.SoftApInfo;
+import android.net.wifi.TxPacketCounters;
 import android.net.wifi.WifiAnnotations;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiScanResultInterceptor;
 import android.net.wifi.WifiScanner;
 import android.net.wifi.WifiSsid;
 import android.net.wifi.nl80211.NativeWifiClient;
 import android.net.wifi.nl80211.WifiNl80211Manager;
 import android.os.Bundle;
+import android.os.RemoteException;
 import android.util.ArrayMap;
 import android.util.ArraySet;
 import android.util.Log;
@@ -83,8 +89,11 @@ import android.util.SparseIntArray;
 
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.server.wifi.SelfRecovery;
+import com.android.server.wifi.WifiChipStats;
 import com.android.server.wifi.WifiInjector;
+import com.android.server.wifi.util.InformationElementUtil;
 import com.android.server.wifi.util.NetdWrapper;
+import com.android.wifi.flags.Flags;
 import com.android.wifi.resources.R;
 
 import java.io.PrintWriter;
@@ -94,6 +103,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
 
@@ -107,11 +117,13 @@ import java.util.concurrent.Executor;
 public class Nl80211Native {
     private static final String TAG = "Nl80211Native";
     private volatile boolean mVerboseLoggingEnabled;
+    private volatile boolean mScanMacRandomizationEnabled = true;
 
     private static final int MAX_SSID_LENGTH = 32;
     @VisibleForTesting
     static final int ENODEV_RESTART_THRESHOLD = 3;
-    private static final int PERCENT_NETWORKS_WITH_FREQ_FOR_PNO_SCAN = 30;
+    @VisibleForTesting
+    static final int PERCENT_NETWORKS_WITH_FREQ_FOR_PNO_SCAN = 30;
     private static final int[] PNO_SCAN_DEFAULT_FREQS_2G =
             {2412, 2417, 2422, 2427, 2432, 2437, 2447, 2452, 2457, 2462};
     private static final int[] PNO_SCAN_DEFAULT_FREQS_5G =
@@ -133,6 +145,8 @@ public class Nl80211Native {
         public Nl80211Utils.WiphyInfo wiphyInfo;
         public @Nullable byte[] associatedBssid;
         public int associatedFreqMhz;
+        public @Nullable Bundle latestScanParams;
+        public @Nullable Bundle latestPnoScanParams;
         public final @NonNull Executor scanCallbackExecutor;
         public final @NonNull ScanEventCallback scanEventCallback;
         public final @NonNull ScanEventCallback pnoScanEventCallback;
@@ -189,7 +203,7 @@ public class Nl80211Native {
     private @Nullable Executor mSendMgmtFrameExecutor;
     private @Nullable WifiNl80211Manager.SendMgmtFrameCallback mSendMgmtFrameCallback;
     private final @NonNull Runnable mSendMgmtFrameTimeoutRunnable;
-
+    private WifiChipStats.SupportStatus mIsChipStatsSupported = WifiChipStats.SupportStatus.UNKNOWN;
 
     // Called on the main Wifi thread.
     private Nl80211BroadcastMonitor.Nl80211BroadcastCallback mNewScanResultsCallback =
@@ -551,12 +565,67 @@ public class Nl80211Native {
     }
 
     private int getAssociatedFreqMhz(@NonNull String ifaceName, @NonNull byte[] bssid) {
+        MacAddress targetMac = null;
+        try {
+            targetMac = MacAddress.fromBytes(bssid);
+        } catch (IllegalArgumentException e) {
+            Log.e(TAG, "Invalid associated BSSID: " + Arrays.toString(bssid), e);
+        }
+
         for (NativeScanResult scanResult : mNl80211Utils.getScanResults(ifaceName)) {
-            if (scanResult.isAssociated() && Arrays.equals(scanResult.bssid, bssid)) {
+            if (!scanResult.isAssociated()) {
+                continue;
+            }
+            MacAddress scanBssid = scanResult.getBssid();
+            if ((targetMac != null && Objects.equals(scanBssid, targetMac))
+                    || isMloLinkBssid(scanBssid)
+                    || isMldMacAddressMatch(scanResult.getInformationElements(), targetMac)) {
                 return scanResult.getFrequencyMhz();
             }
         }
         return 0;
+    }
+
+    private boolean isMloLinkBssid(@Nullable MacAddress scanBssid) {
+        if (scanBssid == null || mWifiInjector == null
+                || mWifiInjector.getActiveModeWarden() == null) {
+            return false;
+        }
+        WifiInfo wifiInfo = mWifiInjector.getActiveModeWarden().getConnectionInfo();
+        if (wifiInfo == null || wifiInfo.getAffiliatedMloLinks().isEmpty()) {
+            return false;
+        }
+        for (MloLink link : wifiInfo.getAffiliatedMloLinks()) {
+            if (scanBssid.equals(link.getApMacAddress())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isMldMacAddressMatch(
+            @Nullable byte[] infoElementsBytes, @Nullable MacAddress targetMldMac) {
+        if (infoElementsBytes == null || targetMldMac == null) {
+            return false;
+        }
+        ScanResult.InformationElement[] ies =
+                InformationElementUtil.parseInformationElements(infoElementsBytes);
+        for (ScanResult.InformationElement ie : ies) {
+            if (ie.getId() == ScanResult.InformationElement.EID_EXTENSION_PRESENT
+                    && ie.getIdExt() == ScanResult.InformationElement.EID_EXT_MULTI_LINK) {
+                InformationElementUtil.MultiLink multiLink = new InformationElementUtil.MultiLink();
+                try {
+                    multiLink.from(ie);
+                    if (multiLink.isPresent()
+                            && targetMldMac.equals(multiLink.getMldMacAddress())) {
+                        return true;
+                    }
+                } catch (RuntimeException e) {
+                    Log.e(TAG, "Failed to parse Multi-Link IE", e);
+                }
+            }
+        }
+        return false;
     }
 
     private void updateClientInterfaceForDisassociation(
@@ -905,6 +974,13 @@ public class Nl80211Native {
     }
 
     /**
+     * Set whether scan MAC randomization is enabled.
+     */
+    public void setScanMacRandomizationEnabled(boolean enabled) {
+        mScanMacRandomizationEnabled = enabled;
+    }
+
+    /**
      * This method serves as a pass-through to get the Wi-Fi chip stats.
      *
      * @param interfaceName The name of the interface to get the power stats for.
@@ -917,6 +993,36 @@ public class Nl80211Native {
             return null;
         }
         return mNl80211Utils.getWifiChipStats(interfaceName);
+    }
+
+    /**
+     * Returns whether the driver supports getting chip statistics.
+     */
+    public WifiChipStats.SupportStatus isGetChipStatsSupported(
+            @Nullable String ifaceName) {
+        // Always keep this condition first to avoid wifi interface is enabled/disabled
+        // during use cases to accidiently return UNKNOWN instead of cached status.
+        if (mIsChipStatsSupported != WifiChipStats.SupportStatus.UNKNOWN) {
+            return mIsChipStatsSupported;
+        }
+
+        if (mIsInitialized && ifaceName != null) {
+            int wiphyIndex = mNl80211Utils.getWiphyIndex(ifaceName);
+
+            if (wiphyIndex == -1) {
+                Log.e(TAG, "Failed to get wiphy index for iface " + ifaceName
+                        + ", returning UNKNOWN for isGetChipStatsSupported.");
+            } else {
+                Nl80211Utils.WiphyInfo wiphyInfo = mNl80211Utils.getWiphyInfo(wiphyIndex);
+                if (wiphyInfo != null) {
+                    mIsChipStatsSupported = wiphyInfo.wiphyFeatures.supportsGetChipStats
+                        ? WifiChipStats.SupportStatus.SUPPORTED
+                        : WifiChipStats.SupportStatus.NOT_SUPPORTED;
+                    Log.d(TAG, "update mIsChipStatsSupported: " + mIsChipStatsSupported);
+                }
+            }
+        }
+        return mIsChipStatsSupported;
     }
 
     /**
@@ -1341,7 +1447,7 @@ public class Nl80211Native {
 
             boolean requestRandomMac =
                     ifaceInfo.wiphyInfo.wiphyFeatures.supportsRandomMacOneShotScan
-                            && !ifaceInfo.associated;
+                            && !ifaceInfo.associated && mScanMacRandomizationEnabled;
 
             boolean enable6GhzRnr = false;
             byte[] vendorIes = null;
@@ -1378,6 +1484,13 @@ public class Nl80211Native {
             }
 
             ifaceInfo.scanning = (result == WifiScanner.REASON_SUCCEEDED);
+            if (ifaceInfo.scanning) {
+                ifaceInfo.latestScanParams = constructScanParamsBundleForInterceptor(
+                        scanType,
+                        freqs,
+                        hiddenNetworkSSIDs,
+                        extraScanningParams);
+            }
             ifaceInfo.enodevCounter = 0;
             return result;
         }
@@ -1505,7 +1618,7 @@ public class Nl80211Native {
             return wificondScansToNl80211NativeScans(
                     mWificondManager.getScanResults(ifaceName, scanType));
         }
-
+        List<NativeScanResult> results;
         synchronized (this) {
             if (ifaceName == null) {
                 Log.e(TAG, "ifaceName cannot be null");
@@ -1514,8 +1627,9 @@ public class Nl80211Native {
             if (!mIsInitialized) return new ArrayList<>();
 
             // Note: Wificond ignores scanType, so we also don't need to take it into account.
-            return mNl80211Utils.getScanResults(ifaceName);
+            results = mNl80211Utils.getScanResults(ifaceName);
         }
+        return interceptScanResultsIfEnabled(ifaceName, scanType, results);
     }
 
     /**
@@ -1596,38 +1710,39 @@ public class Nl80211Native {
                 // Hidden SSIDs
                 if (network.isHidden()) {
                     if (scanSsids.size()
-                            < ifaceInfo.wiphyInfo.scanCapabilities.maxNumSchedScanSsids) {
-                        scanSsids.add(network.getSsid());
-                    } else {
+                            >= ifaceInfo.wiphyInfo.scanCapabilities.maxNumSchedScanSsids) {
                         Log.w(TAG, "Max scheduled scan SSIDs exceeded, skipping: "
                                 + WifiSsid.fromBytes(network.getSsid()));
+                        continue;
                     }
+                    scanSsids.add(network.getSsid());
                 }
 
                 // Match SSIDs
-                if (matchSsids.size() < ifaceInfo.wiphyInfo.scanCapabilities.maxMatchSets) {
-                    matchSsids.add(network.getSsid());
-                } else {
+                if (matchSsids.size() >= ifaceInfo.wiphyInfo.scanCapabilities.maxMatchSets) {
                     Log.w(TAG, "Max PNO match SSIDs exceeded, skipping: "
                             + WifiSsid.fromBytes(network.getSsid()));
-                }
-
-                // Filter unsupported frequencies
-                int[] freqs = network.getFrequenciesMhz();
-                if (freqs.length == 0) {
-                    networksWithoutFreqs++;
                     continue;
                 }
+                matchSsids.add(network.getSsid());
+
+                // Build the set of unique frequencies to scan for.
+                int[] freqs = network.getFrequenciesMhz();
                 for (int freq : freqs) {
-                    if (!allSupportedFreqs.contains(freq)) continue;
-                    uniqueFreqs.add(freq);
+                    if (allSupportedFreqs.contains(freq)) {
+                        uniqueFreqs.add(freq);
+                    } else {
+                        Log.i(TAG, "startPnoScan: Filtering invalid frequency: " + freq);
+                    }
+                }
+                if (freqs.length == 0) {
+                    networksWithoutFreqs++;
                 }
             }
 
             // Scan the default frequencies if we have too many networks without frequency data.
-            if (!pnoNetworks.isEmpty()
-                    && (networksWithoutFreqs * 100
-                    > pnoNetworks.size() * PERCENT_NETWORKS_WITH_FREQ_FOR_PNO_SCAN)) {
+            if (networksWithoutFreqs * 100
+                    > matchSsids.size() * PERCENT_NETWORKS_WITH_FREQ_FOR_PNO_SCAN) {
                 for (int freq : PNO_SCAN_DEFAULT_FREQS_2G) {
                     if (allSupportedFreqs.contains(freq)) uniqueFreqs.add(freq);
                 }
@@ -1639,7 +1754,7 @@ public class Nl80211Native {
 
             Nl80211Utils.WiphyFeatures wiphyFeatures = ifaceInfo.wiphyInfo.wiphyFeatures;
             boolean requestRandomMac = wiphyFeatures.supportsRandomMacSchedScan
-                    && !ifaceInfo.associated;
+                    && !ifaceInfo.associated && mScanMacRandomizationEnabled;
             boolean requestLowPower = wiphyFeatures.supportsLowPowerOneShotScan;
             boolean requestSchedScanRelativeRssi = wiphyFeatures.supportsExtSchedScanRelativeRssi;
 
@@ -1682,6 +1797,7 @@ public class Nl80211Native {
             executor.execute(callback::onPnoRequestSucceeded);
             ifaceInfo.enodevCounter = 0;
             ifaceInfo.pnoScanStarted = true;
+            ifaceInfo.latestPnoScanParams = constructPnoScanParams(pnoSettings);
             return true;
         }
     }
@@ -1853,6 +1969,47 @@ public class Nl80211Native {
                     .setRxBitrateMbps(stationInfo.rxBitrate100Kbps / 10)
                     .setAssociationFrequencyMHz(clientIfaceInfo.associatedFreqMhz)
                     .build();
+        }
+    }
+
+    /**
+     * Get transmission packet counters for a given client interface.
+     */
+    @Nullable
+    public TxPacketCounters getTxPacketCounters(@NonNull String ifaceName) {
+        if (useWificond()) {
+            WifiNl80211Manager.TxPacketCounters wificondCounters =
+                    mWificondManager.getTxPacketCounters(ifaceName);
+            if (wificondCounters == null) {
+                return null;
+            }
+            return new TxPacketCounters(
+                    wificondCounters.txPacketSucceeded, wificondCounters.txPacketFailed);
+        }
+
+        synchronized (this) {
+            if (ifaceName == null) {
+                Log.e(TAG, "getTxPacketCounters: ifaceName cannot be null");
+                return null;
+            }
+            if (!mIsInitialized) return null;
+
+            ClientInterfaceInfo clientIfaceInfo = mClientInterfaceInfos.get(ifaceName);
+            if (clientIfaceInfo == null) {
+                Log.e(TAG, "getTxPacketCounters: no active interface found for " + ifaceName);
+                return null;
+            }
+            if (!clientIfaceInfo.associated || clientIfaceInfo.associatedBssid == null) {
+                Log.e(TAG, "getTxPacketCounters: " + ifaceName + " is not associated");
+                return null;
+            }
+            Nl80211Utils.StationInfo stationInfo = mNl80211Utils.getStationInfo(
+                    clientIfaceInfo.ifIndex, clientIfaceInfo.associatedBssid);
+            if (stationInfo == null) {
+                Log.e(TAG, "getTxPacketCounters: Failed to get station info for " + ifaceName);
+                return null;
+            }
+            return new TxPacketCounters(stationInfo.txPackets, stationInfo.txFailed);
         }
     }
 
@@ -2388,5 +2545,143 @@ public class Nl80211Native {
     @VisibleForTesting
     public synchronized Map<String, ApInterfaceInfo> getApInterfaceInfos() {
         return new ArrayMap<>(mApInterfaceInfos);
+    }
+
+    private List<NativeScanResult> interceptScanResultsIfEnabled(
+            @NonNull String ifaceName,
+            int scanType,
+            @NonNull List<NativeScanResult> results) {
+        if (!Flags.wificondReplacementApis()) {
+            return results;
+        }
+
+        IWifiScanResultInterceptor interceptor = mWifiInjector.getScanResultInterceptor();
+        if (interceptor == null) {
+            return results;
+        }
+
+        Bundle params = null;
+        synchronized (this) {
+            ClientInterfaceInfo ifaceInfo = mClientInterfaceInfos.get(ifaceName);
+            if (ifaceInfo != null) {
+                params = (scanType == SCAN_TYPE_PNO_SCAN)
+                        ? ifaceInfo.latestPnoScanParams
+                        : ifaceInfo.latestScanParams;
+            }
+        }
+
+        if (params == null) {
+            Log.w(TAG, "No scan parameters found for interception, returning original results");
+            return results;
+        }
+
+        Bundle interceptorParams = new Bundle(params);
+        interceptorParams.putInt(
+                WifiScanResultInterceptor.EXTRA_SCANNING_PARAM_SCAN_TYPE, scanType);
+
+        // Convert internal to wificond
+        List<android.net.wifi.nl80211.NativeScanResult> wificondResults = new ArrayList<>();
+        for (NativeScanResult internalResult : results) {
+            wificondResults.add(internalResult.toWificondScanResult());
+        }
+
+        List<android.net.wifi.nl80211.NativeScanResult> interceptedWificondResults;
+        try {
+            interceptedWificondResults =
+                    interceptor.interceptScanResults(wificondResults, interceptorParams);
+        } catch (RemoteException e) {
+            Log.e(TAG, "Failed to call interceptor", e);
+            return results;
+        } catch (Exception e) {
+            Log.e(TAG, "Error during interception", e);
+            return results;
+        }
+
+        if (interceptedWificondResults == null) {
+            Log.e(TAG, "WifiScanResultInterceptor returned null, returning original results");
+            return results;
+        }
+
+        // Convert back to internal
+        List<NativeScanResult> interceptedInternalResults = new ArrayList<>();
+        for (android.net.wifi.nl80211.NativeScanResult wificondResult
+                : interceptedWificondResults) {
+            interceptedInternalResults.add(new NativeScanResult(wificondResult));
+        }
+
+        return interceptedInternalResults;
+    }
+
+    private Bundle constructScanParamsBundleForInterceptor(
+            int scanType,
+            @Nullable Set<Integer> freqs,
+            @NonNull List<byte[]> hiddenNetworkSSIDs,
+            @Nullable Bundle extraScanningParams) {
+        Bundle scanParameters = new Bundle();
+        if (extraScanningParams != null) {
+            scanParameters.putAll(extraScanningParams);
+        }
+        scanParameters.putInt(WifiScanResultInterceptor.EXTRA_SCANNING_PARAM_SCAN_TYPE, scanType);
+        if (freqs != null) {
+            scanParameters.putIntegerArrayList(
+                    WifiScanResultInterceptor.EXTRA_SCANNING_PARAM_FREQUENCIES,
+                    new ArrayList<>(freqs));
+        }
+        if (hiddenNetworkSSIDs != null) {
+            List<WifiSsid> wifiSsids = new ArrayList<>();
+            for (byte[] ssid : hiddenNetworkSSIDs) {
+                wifiSsids.add(WifiSsid.fromBytes(ssid));
+            }
+            scanParameters.putParcelableArrayList(
+                    WifiScanResultInterceptor.EXTRA_SCANNING_PARAM_HIDDEN_SSIDS,
+                    new ArrayList<>(wifiSsids));
+        }
+        return scanParameters;
+    }
+
+    private Bundle constructPnoScanParams(PnoSettings pnoSettings) {
+        Bundle pnoParameters = new Bundle();
+        pnoParameters.putParcelable(WifiScanResultInterceptor.EXTRA_PNO_SETTINGS,
+                pnoSettings.toWificondPnoSettings());
+        return pnoParameters;
+    }
+
+    /**
+     * Set beacon miss timeout for the given interface.
+     *
+     * @param interfaceName Name of the interface
+     * @param seconds Beacon miss timeout in seconds
+     * @return true on success, false on failure
+     */
+    public boolean setBeaconMissTimeoutSeconds(String interfaceName, int seconds) {
+        synchronized (this) {
+            ClientInterfaceInfo clientIfaceInfo = mClientInterfaceInfos.get(interfaceName);
+            if (clientIfaceInfo == null) {
+                Log.e(TAG, "setBeaconMissTimeoutSeconds: no active interface found for "
+                        + interfaceName);
+                return false;
+            }
+
+            return mNl80211Utils.setBeaconMissTimeoutSeconds(clientIfaceInfo.ifIndex, seconds);
+        }
+    }
+
+    /**
+     * Get beacon miss timeout for the given interface.
+     *
+     * @param interfaceName Name of the interface
+     * @return Beacon miss timeout in seconds, or -1 on failure
+     */
+    public int getBeaconMissTimeoutSeconds(String interfaceName) {
+        synchronized (this) {
+            ClientInterfaceInfo clientIfaceInfo = mClientInterfaceInfos.get(interfaceName);
+            if (clientIfaceInfo == null) {
+                Log.e(TAG, "getBeaconMissTimeoutSeconds: no active interface found for "
+                        + interfaceName);
+                return -1;
+            }
+
+            return mNl80211Utils.getBeaconMissTimeoutSeconds(clientIfaceInfo.ifIndex);
+        }
     }
 }

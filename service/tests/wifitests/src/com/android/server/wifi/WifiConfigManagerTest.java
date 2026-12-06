@@ -31,6 +31,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeFalse;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.anyBoolean;
@@ -149,6 +150,8 @@ public class WifiConfigManagerTest extends WifiBaseTest {
     private static final int TEST_UPDATE_UID = 4;
     private static final int TEST_SYSUI_UID = 56;
     private static final int TEST_OTHER_USER_UID = 1000000000;
+    private static final int TEST_DO_UID = 12345;
+    private static final int TEST_PO_UID = 54321;
     private static final int TEST_DEFAULT_USER = UserHandle.USER_SYSTEM;
     private static final int TEST_MAX_NUM_ACTIVE_CHANNELS_FOR_PARTIAL_SCAN = 5;
     private static final Integer[] TEST_FREQ_LIST = {2400, 2450, 5150, 5175, 5650};
@@ -157,6 +160,8 @@ public class WifiConfigManagerTest extends WifiBaseTest {
     private static final String TEST_NO_PERM_NAME = "com.wificonfigmanager.noperm";
     private static final String TEST_WIFI_NAME = "android.uid.system";
     private static final String TEST_OTHER_USER_NAME = "com.test.package";
+    private static final String TEST_DO_NAME = "com.android.do";
+    private static final String TEST_PO_NAME = "com.android.po";
     private static final String TEST_DEFAULT_GW_MAC_ADDRESS = "0f:67:ad:ef:09:34";
     private static final String TEST_STATIC_PROXY_HOST_1 = "192.168.48.1";
     private static final int    TEST_STATIC_PROXY_PORT_1 = 8000;
@@ -247,6 +252,7 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         when(mContext.getSystemService(AlarmManager.class))
                 .thenReturn(mAlarmManager.getAlarmManager());
         mResources = new MockResources();
+        mResources.setBoolean(R.bool.config_wifiAlwaysPreferSharedMechanism, false);
         mResources.setBoolean(
                 R.bool.config_wifi_only_link_same_credential_configurations, false);
         mResources.setBoolean(
@@ -288,6 +294,10 @@ public class WifiConfigManagerTest extends WifiBaseTest {
                     return TEST_WIFI_NAME;
                 } else if (uid == TEST_OTHER_USER_UID) {
                     return TEST_OTHER_USER_NAME;
+                } else if (uid == TEST_DO_UID) {
+                    return TEST_DO_NAME;
+                } else if (uid == TEST_PO_UID) {
+                    return TEST_PO_NAME;
                 }
                 fail("Unexpected UID: " + uid);
                 return "";
@@ -295,6 +305,7 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         }).when(mPackageManager).getNameForUid(anyInt());
         doAnswer(new AnswerWithArguments() {
             public boolean answer(WifiConfiguration config, int reason) {
+                config.getNetworkSelectionStatus().setNetworkSelectionDisableReason(reason);
                 if (reason == TEST_NETWORK_SELECTION_ENABLE_REASON) {
                     config.getNetworkSelectionStatus().setNetworkSelectionStatus(
                             NetworkSelectionStatus.NETWORK_SELECTION_ENABLED);
@@ -302,7 +313,8 @@ public class WifiConfigManagerTest extends WifiBaseTest {
                 } else if (reason == TEST_NETWORK_SELECTION_TEMP_DISABLE_REASON) {
                     config.getNetworkSelectionStatus().setNetworkSelectionStatus(
                             NetworkSelectionStatus.NETWORK_SELECTION_TEMPORARY_DISABLED);
-                } else if (reason == TEST_NETWORK_SELECTION_PERM_DISABLE_REASON) {
+                } else if (reason == TEST_NETWORK_SELECTION_PERM_DISABLE_REASON
+                        || reason == NetworkSelectionStatus.DISABLED_NO_INTERNET_PERMANENT) {
                     config.getNetworkSelectionStatus().setNetworkSelectionStatus(
                             NetworkSelectionStatus.NETWORK_SELECTION_PERMANENTLY_DISABLED);
                     config.status = WifiConfiguration.Status.DISABLED;
@@ -315,6 +327,8 @@ public class WifiConfigManagerTest extends WifiBaseTest {
 
         when(mContext.getSystemService(ActivityManager.class))
                 .thenReturn(mock(ActivityManager.class));
+        when(mContext.createContextAsUser(any(), anyInt())).thenReturn(mContext);
+        when(mContext.getSystemService(UserManager.class)).thenReturn(mUserManager);
 
         when(mWifiKeyStore
                 .updateNetworkKeys(any(WifiConfiguration.class), any()))
@@ -324,9 +338,13 @@ public class WifiConfigManagerTest extends WifiBaseTest {
 
         when(mWifiPermissionsUtil.checkNetworkSettingsPermission(anyInt())).thenReturn(true);
         mockIsDeviceOwner(false);
+        when(mWifiPermissionsUtil.isDeviceOwner(eq(TEST_DO_UID), any())).thenReturn(true);
         when(mWifiPermissionsUtil.isProfileOwner(anyInt(), any())).thenReturn(false);
-        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(anyInt()))
+        when(mWifiPermissionsUtil.isProfileOwner(eq(TEST_PO_UID), any())).thenReturn(true);
+        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(anyInt()))
                 .thenReturn(true);
+        when(mWifiPermissionsUtil.canManageNetwork(eq(TEST_DO_UID), any())).thenReturn(true);
+        when(mWifiPermissionsUtil.canManageNetwork(eq(TEST_PO_UID), any())).thenReturn(true);
         when(mWifiPermissionsUtil.checkManageWifiNetworkSelectionPermission(anyInt()))
                 .thenReturn(false);
         when(mWifiPermissionsUtil.isDeviceInDemoMode(any())).thenReturn(false);
@@ -366,8 +384,13 @@ public class WifiConfigManagerTest extends WifiBaseTest {
                 .mockStatic(WifiConfigStore.class, withSettings().lenient())
                 .strictness(Strictness.LENIENT)
                 .startMocking();
+        when(mFeatureFlags.optimizeScanDetailCacheSize()).thenReturn(false);
         when(mFeatureFlags.disableInsecureWifiAutojoinWhenAapmOn())
                 .thenReturn(false);
+        when(mFeatureFlags.managedWifiForMum())
+                .thenReturn(false);
+        when(mFeatureFlags.multiUserWifiEnhancement())
+                .thenReturn(true);
         when(WifiInjector.getInstance()).thenReturn(mWifiInjector);
         when(mWifiInjector.getActiveModeWarden()).thenReturn(mActiveModeWarden);
         when(mWifiInjector.getWifiGlobals()).thenReturn(mWifiGlobals);
@@ -376,6 +399,8 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         when(mPrimaryClientModeManager.getSupportedFeaturesBitSet()).thenReturn(
                 createCapabilityBitset(
                         WifiManager.WIFI_FEATURE_WPA3_SAE, WifiManager.WIFI_FEATURE_OWE));
+        when(mActiveModeWarden.getSupportedFeatureSet()).thenAnswer(
+                ans -> mPrimaryClientModeManager.getSupportedFeaturesBitSet());
         when(mWifiGlobals.isWpa3SaeUpgradeEnabled()).thenReturn(true);
         when(mWifiGlobals.isOweUpgradeEnabled()).thenReturn(true);
         when(mWifiGlobals.isWpa3SaeUpgradeOffloadEnabled()).thenReturn(true);
@@ -744,6 +769,33 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         openNetwork.setRepeaterEnabled(true);
 
         when(mWifiPermissionsUtil.checkNetworkSettingsPermission(anyInt())).thenReturn(false);
+
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(openNetwork);
+        assertEquals(WifiConfiguration.INVALID_NETWORK_ID, result.getNetworkId());
+
+        // Now try with the permission is granted
+        when(mWifiPermissionsUtil.checkNetworkSettingsPermission(anyInt())).thenReturn(true);
+
+        result = addNetworkToWifiConfigManager(openNetwork);
+        assertNotEquals(WifiConfiguration.INVALID_NETWORK_ID, result.getNetworkId());
+    }
+
+    /**
+     * Verify that add or update networks when WifiConfiguration has carrier or privileged settings
+     * (oemPaid, oemPrivate, carrierMerged, restricted, carrierId, subscriptionId, subscriptionGroup)
+     * set, requires Network Settings, Network Carrier Provisioning, or Carrier Privileges.
+     */
+    @Test
+    public void testAddOrUpdateNetworkCarrierOrPrivilegedSettings() throws Exception {
+        // Create an open network
+        WifiConfiguration openNetwork = WifiConfigurationTestUtil.createOpenNetwork();
+        openNetwork.oemPaid = true;
+
+        when(mWifiPermissionsUtil.checkNetworkSettingsPermission(anyInt())).thenReturn(false);
+        when(mWifiPermissionsUtil.checkNetworkCarrierProvisioningPermission(anyInt()))
+                .thenReturn(false);
+        when(mWifiCarrierInfoManager.getCarrierIdForPackageWithCarrierPrivileges(any()))
+                .thenReturn(TelephonyManager.UNKNOWN_CARRIER_ID);
 
         NetworkUpdateResult result = addNetworkToWifiConfigManager(openNetwork);
         assertEquals(WifiConfiguration.INVALID_NETWORK_ID, result.getNetworkId());
@@ -1406,6 +1458,37 @@ public class WifiConfigManagerTest extends WifiBaseTest {
     }
 
     /**
+     * Verifies that masking passwords in WifiConfiguration clears DPP keys.
+     */
+    @Test
+    public void testMaskPasswordsInWifiConfiguration_clearsDppKeys() {
+        when(mPrimaryClientModeManager.getSupportedFeaturesBitSet()).thenReturn(
+                createCapabilityBitset(
+                        WifiManager.WIFI_FEATURE_WPA3_SAE, WifiManager.WIFI_FEATURE_OWE,
+                        WifiManager.WIFI_FEATURE_DPP_AKM));
+
+        WifiConfiguration config = new WifiConfiguration();
+        config.SSID = "\"TestDppNetwork\"";
+        config.creatorUid = TEST_CREATOR_UID;
+        config.setSecurityParams(WifiConfiguration.SECURITY_TYPE_DPP);
+        config.setDppConnectionKeys(new byte[]{1, 2, 3}, new byte[]{4, 5, 6}, new byte[]{7, 8, 9});
+        config.setDppConfigurator(new byte[]{10, 11, 12});
+
+        verifyAddNetworkToWifiConfigManager(config);
+
+        List<WifiConfiguration> retrievedSavedNetworks = mWifiConfigManager.getSavedNetworks(
+                Process.WIFI_UID);
+        assertEquals(1, retrievedSavedNetworks.size());
+        WifiConfiguration externalConfig = retrievedSavedNetworks.get(0);
+
+        assertEquals(0, externalConfig.getDppConnector().length);
+        assertEquals(0, externalConfig.getDppCSignKey().length);
+        assertEquals(0, externalConfig.getDppNetAccessKey().length);
+        assertEquals(0, externalConfig.getDppPrivateEcKey().length);
+        assertFalse(externalConfig.isDppConfigurator());
+    }
+
+    /**
      * Verifies the modification of an IpConfiguration using
      * {@link WifiConfigManager#addOrUpdateNetwork(WifiConfiguration, int)}
      */
@@ -1627,6 +1710,40 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         mWifiConfigManager.updateNetworkSelectionStatus(networkId,
                 TEST_NETWORK_SELECTION_ENABLE_REASON);
         verify(mWcmListener, times(2)).onNetworkEnabled(wifiConfigCaptor.capture());
+        assertEquals(openNetwork.networkId, wifiConfigCaptor.getValue().networkId);
+        verifyNetworkUpdateBroadcast();
+    }
+
+    /**
+     * Verifies that the update of network status triggers a status change update and a configured
+     * network changed broadcast when the disable reason changes, even if the overarching
+     * network selection status remains in the same category (e.g., permanently disabled).
+     */
+    @Test
+    public void testNetworkSelectionStatusBroadcastWhenDisableReasonChanges() {
+        ArgumentCaptor<WifiConfiguration> wifiConfigCaptor =
+                ArgumentCaptor.forClass(WifiConfiguration.class);
+        WifiConfiguration openNetwork = WifiConfigurationTestUtil.createOpenNetwork();
+
+        NetworkUpdateResult result = verifyAddNetworkToWifiConfigManager(openNetwork);
+        int networkId = result.getNetworkId();
+
+        // Initially set the disabled reason to no internet permanent
+        mWifiConfigManager.updateNetworkSelectionStatus(networkId,
+                NetworkSelectionStatus.DISABLED_NO_INTERNET_PERMANENT);
+        verify(mWcmListener).onNetworkPermanentlyDisabled(wifiConfigCaptor.capture(),
+                eq(NetworkSelectionStatus.DISABLED_NO_INTERNET_PERMANENT));
+        assertEquals(openNetwork.networkId, wifiConfigCaptor.getValue().networkId);
+        verifyNetworkUpdateBroadcast();
+        reset(mWcmListener);
+
+        // Now set it to disabled by wifi manager (both map to permanent disable status).
+        mWifiConfigManager.updateNetworkSelectionStatus(networkId,
+                NetworkSelectionStatus.DISABLED_BY_WIFI_MANAGER);
+
+        // Verify that listener is called for new reason, even though status remains unchanged.
+        verify(mWcmListener).onNetworkPermanentlyDisabled(wifiConfigCaptor.capture(),
+                eq(NetworkSelectionStatus.DISABLED_BY_WIFI_MANAGER));
         assertEquals(openNetwork.networkId, wifiConfigCaptor.getValue().networkId);
         verifyNetworkUpdateBroadcast();
     }
@@ -2386,6 +2503,74 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         // was added after the trim.
         scanDetailCache = mWifiConfigManager.getScanDetailCacheForNetwork(openNetwork.networkId);
         assertEquals(WifiConfigManager.SCAN_CACHE_ENTRIES_TRIM_SIZE + 1, scanDetailCache.size());
+    }
+
+    /**
+     * Verifies that scan detail cache entries are aged out when the non-wakeup alarm triggers.
+     */
+    @Test
+    public void testScanDetailCacheAgeOutAlarm() {
+        // Add a single network.
+        WifiConfiguration openNetwork = WifiConfigurationTestUtil.createOpenNetwork();
+        verifyAddNetworkToWifiConfigManager(openNetwork);
+
+        String testBssid1 = "00:a5:b8:c9:45:01";
+        String testBssid2 = "00:a5:b8:c9:45:02";
+
+        when(mClock.getWallClockMillis()).thenReturn(1000L);
+        when(mClock.getElapsedSinceBootMillis()).thenReturn(1000L);
+
+        ScanDetail scanDetail1 = createScanDetailForNetwork(openNetwork, testBssid1);
+        mWifiConfigManager.updateScanDetailForNetwork(openNetwork.networkId, scanDetail1);
+
+        ScanDetailCache scanDetailCache =
+                mWifiConfigManager.getScanDetailCacheForNetwork(openNetwork.networkId);
+        assertEquals(1, scanDetailCache.size());
+        assertEquals(scanDetail1, scanDetailCache.getScanDetail(testBssid1));
+        assertTrue(mAlarmManager.isPending(
+                WifiConfigManager.SCAN_DETAIL_CACHE_AGE_OUT_ALARM_TAG));
+
+        // Add a second scan detail 2 minutes later
+        long time2 = 1000L + 2 * 60 * 1000;
+        when(mClock.getWallClockMillis()).thenReturn(time2);
+        when(mClock.getElapsedSinceBootMillis()).thenReturn(time2);
+
+        ScanDetail scanDetail2 = createScanDetailForNetwork(openNetwork, testBssid2);
+        mWifiConfigManager.updateScanDetailForNetwork(openNetwork.networkId, scanDetail2);
+        assertEquals(2, scanDetailCache.size());
+
+        // Advance clock past MAX_SCAN_AGE_MS for scanDetail1, but before MAX_SCAN_AGE_MS for
+        // scanDetail2
+        long triggerTime1 = 1000L + WifiConfigManager.SCAN_CACHE_ENTRIES_MAX_AGE_MS + 1;
+        when(mClock.getWallClockMillis()).thenReturn(triggerTime1);
+        when(mClock.getElapsedSinceBootMillis()).thenReturn(triggerTime1);
+
+        // Dispatch the alarm
+        mAlarmManager.dispatch(WifiConfigManager.SCAN_DETAIL_CACHE_AGE_OUT_ALARM_TAG);
+        mLooper.dispatchAll();
+
+        scanDetailCache =
+                mWifiConfigManager.getScanDetailCacheForNetwork(openNetwork.networkId);
+        // scanDetail1 should be aged out, scanDetail2 remains
+        assertEquals(1, scanDetailCache.size());
+        assertNull(scanDetailCache.getScanDetail(testBssid1));
+        assertEquals(scanDetail2, scanDetailCache.getScanDetail(testBssid2));
+        assertTrue(mAlarmManager.isPending(
+                WifiConfigManager.SCAN_DETAIL_CACHE_AGE_OUT_ALARM_TAG));
+
+        // Advance clock past MAX_SCAN_AGE_MS for scanDetail2
+        long triggerTime2 = time2 + WifiConfigManager.SCAN_CACHE_ENTRIES_MAX_AGE_MS + 1;
+        when(mClock.getWallClockMillis()).thenReturn(triggerTime2);
+        when(mClock.getElapsedSinceBootMillis()).thenReturn(triggerTime2);
+
+        mAlarmManager.dispatch(WifiConfigManager.SCAN_DETAIL_CACHE_AGE_OUT_ALARM_TAG);
+        mLooper.dispatchAll();
+
+        scanDetailCache =
+                mWifiConfigManager.getScanDetailCacheForNetwork(openNetwork.networkId);
+        // All entries in scanDetailCache should be aged out
+        assertEquals(0, scanDetailCache.size());
+        assertNull(scanDetailCache.getScanDetail(testBssid2));
     }
 
     /**
@@ -3406,7 +3591,7 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         String test_bssid_base = "af:89:56:34:56:6";
         int scan_result_num = 0;
         for (; scan_result_num < WifiConfigManager.LINK_CONFIGURATION_MAX_SCAN_CACHE_ENTRIES + 1;
-             scan_result_num++) {
+                scan_result_num++) {
             ScanDetail networkScanDetail =
                     createScanDetailForNetwork(
                             network1, test_bssid_base + Integer.toString(scan_result_num));
@@ -4120,8 +4305,8 @@ public class WifiConfigManagerTest extends WifiBaseTest {
 
     /**
      * Verifies that the store read after bootup received after
-     * a user switch and unlock of a previous user via {@link WifiConfigManager#
-     * handleUserSwitch(int)} results in a user store read.
+     * a user switch and unlock of a previous user via
+     * {@link WifiConfigManager#handleUserSwitch(int)} results in a user store read.
      */
     @Test
     public void testHandleBootupAfterUserSwitchAndPreviousUserUnlock() throws Exception {
@@ -4197,7 +4382,7 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         int creatorUid = UserHandle.getUid(user2, 674);
 
         when(mWifiPermissionsUtil.checkNetworkSettingsPermission(creatorUid)).thenReturn(false);
-        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(creatorUid))
+        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(creatorUid))
                 .thenReturn(false);
 
         // Create a network for user2 try adding it. This should be rejected.
@@ -5133,7 +5318,7 @@ public class WifiConfigManagerTest extends WifiBaseTest {
      * Verifies that the method resetSimNetworks updates SIM presence status and SIM configs.
      */
     @Test
-    public void testResetSimNetworks() throws Exception {
+    public void testResetSimNetworks() {
         String expectedIdentity = "13214561234567890@wlan.mnc456.mcc321.3gppnetwork.org";
         when(mDataTelephonyManager.getSubscriberId()).thenReturn("3214561234567890");
         when(mDataTelephonyManager.getSimApplicationState())
@@ -5148,9 +5333,6 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         WifiConfiguration network = WifiConfigurationTestUtil.createEapNetwork();
         WifiConfiguration simNetwork = WifiConfigurationTestUtil.createEapNetwork(
                 WifiEnterpriseConfig.Eap.SIM, WifiEnterpriseConfig.Phase2.NONE);
-        WifiConfiguration ephemeralSimNetwork = WifiConfigurationTestUtil.createEapNetwork(
-                WifiEnterpriseConfig.Eap.SIM, WifiEnterpriseConfig.Phase2.NONE);
-        ephemeralSimNetwork.ephemeral = true;
         WifiConfiguration peapSimNetwork = WifiConfigurationTestUtil.createEapNetwork(
                 WifiEnterpriseConfig.Eap.PEAP, WifiEnterpriseConfig.Phase2.SIM);
         network.enterpriseConfig.setIdentity("identity1");
@@ -5162,7 +5344,6 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         verifyAddNetworkToWifiConfigManager(network);
         verifyAddNetworkToWifiConfigManager(simNetwork);
         verifyAddNetworkToWifiConfigManager(peapSimNetwork);
-        verifyAddEphemeralNetworkToWifiConfigManager(ephemeralSimNetwork);
         MockitoSession mockSession = ExtendedMockito.mockitoSession()
                 .mockStatic(SubscriptionManager.class)
                 .startMocking();
@@ -5184,37 +5365,8 @@ public class WifiConfigManagerTest extends WifiBaseTest {
                 mWifiConfigManager.getConfiguredNetwork(peapSimNetwork.networkId);
         assertEquals(expectedIdentity, retrievedPeapSimNetwork.enterpriseConfig.getIdentity());
         assertNotEquals("", retrievedPeapSimNetwork.enterpriseConfig.getAnonymousIdentity());
-        assertNull(mWifiConfigManager.getConfiguredNetwork(ephemeralSimNetwork.networkId));
+
         mockSession.finishMocking();
-    }
-
-    /**
-     * Verifies that the method resetSimNetworks removes passpoint networks.
-     */
-    @Test
-    public void testResetSimNetworksRemovesPasspoint() throws Exception {
-        when(mDataTelephonyManager.getSubscriberId()).thenReturn("3214561234567890");
-        when(mDataTelephonyManager.getSimApplicationState())
-                .thenReturn(TelephonyManager.SIM_STATE_LOADED);
-        when(mDataTelephonyManager.getSimOperator()).thenReturn("321456");
-        when(mDataTelephonyManager.getCarrierInfoForImsiEncryption(anyInt())).thenReturn(null);
-        List<SubscriptionInfo> subList = List.of(mock(SubscriptionInfo.class));
-        when(mSubscriptionManager.getCompleteActiveSubscriptionInfoList()).thenReturn(subList);
-        when(mSubscriptionManager.getActiveSubscriptionIdList())
-                .thenReturn(new int[]{DATA_SUBID});
-
-        WifiConfiguration passpointNetwork = WifiConfigurationTestUtil.createPasspointNetwork();
-        // Make it SIM based
-        passpointNetwork.enterpriseConfig.setEapMethod(WifiEnterpriseConfig.Eap.SIM);
-        passpointNetwork.enterpriseConfig.setPhase2Method(WifiEnterpriseConfig.Phase2.NONE);
-
-        verifyAddPasspointNetworkToWifiConfigManager(passpointNetwork);
-
-        // SIM was removed, resetting SIM Networks
-        mWifiConfigManager.resetSimNetworks();
-
-        // Verify passpoint network is removed
-        assertNull(mWifiConfigManager.getConfiguredNetwork(passpointNetwork.networkId));
     }
 
     /**
@@ -6001,6 +6153,7 @@ public class WifiConfigManagerTest extends WifiBaseTest {
                     WifiConfigManager.PASSWORD_MASK,
                     configuration.enterpriseConfig.getPassword());
         }
+        assertFalse(configuration.hasEncryptedPreSharedKey());
     }
 
     private void assertRandomizedMacAddressMaskedInWifiConfiguration(
@@ -6796,8 +6949,8 @@ public class WifiConfigManagerTest extends WifiBaseTest {
 
         when(mWifiPermissionsUtil.checkNetworkSettingsPermission(TEST_OTHER_USER_UID))
                 .thenReturn(false);
-        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(TEST_OTHER_USER_UID))
-                .thenReturn(false);
+        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(
+                TEST_OTHER_USER_UID)).thenReturn(false);
 
         NetworkUpdateResult result =
                 mWifiConfigManager.updateBeforeSaveNetwork(config, TEST_OTHER_USER_UID,
@@ -6832,12 +6985,17 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         ephemeralCarrierNetwork.creatorName = TEST_CREATOR_NAME;
         WifiConfiguration ephemeralNonCarrierNetwork = WifiConfigurationTestUtil.createPskNetwork();
         ephemeralNonCarrierNetwork.ephemeral = true;
+        WifiConfiguration passpointNetwork = WifiConfigurationTestUtil.createPasspointNetwork();
+        passpointNetwork.creatorName = "test_passpoint_creator";
+        passpointNetwork.subscriptionId = DATA_SUBID;
+
         verifyAddNetworkToWifiConfigManager(savedPskNetwork);
         verifyAddEphemeralNetworkToWifiConfigManager(ephemeralCarrierNetwork);
         verifyAddEphemeralNetworkToWifiConfigManager(ephemeralNonCarrierNetwork);
+        verifyAddPasspointNetworkToWifiConfigManager(passpointNetwork);
 
         List<WifiConfiguration> networks = Arrays.asList(savedPskNetwork,
-                ephemeralNonCarrierNetwork, ephemeralCarrierNetwork);
+                ephemeralNonCarrierNetwork, ephemeralCarrierNetwork, passpointNetwork);
         mWifiConfigManager.removeEphemeralCarrierNetworks(Set.of(TEST_CREATOR_NAME));
         List<WifiConfiguration> retrievedNetworks =
                 mWifiConfigManager.getConfiguredNetworksWithPasswords();
@@ -7072,6 +7230,33 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         upgradableConfig.setSecurityParams(WifiConfiguration.SECURITY_TYPE_OWE);
 
         verifyAddUpgradableNetwork(baseConfig, upgradableConfig);
+    }
+
+    @Test
+    public void testMergeOweToOpenNetwork_Private_MultiUser() {
+        assumeTrue(Environment.isSdkAtLeastC());
+        when(mFeatureFlags.multiUserWifiEnhancement()).thenReturn(true);
+        when(mContext.createContextAsUser(any(), anyInt())).thenReturn(mContext);
+        when(mWifiPermissionsUtil.areTwoAppsFromSameUser(anyInt(), anyInt())).thenReturn(true);
+
+        int userOtherUid = TEST_OTHER_USER_UID;
+        int userOther = UserHandle.getUserId(userOtherUid);
+        mWifiConfigManager.handleUserSwitch(userOther);
+
+        WifiConfiguration oweConfig = WifiConfigurationTestUtil.createOweNetwork(TEST_SSID);
+        oweConfig.shared = false;
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(oweConfig, userOtherUid);
+        int baseConfigId = result.getNetworkId();
+        assertTrue(result.getNetworkId() != WifiConfiguration.INVALID_NETWORK_ID);
+        assertTrue(result.isNewNetwork());
+
+        WifiConfiguration openConfig = WifiConfigurationTestUtil.createOpenNetwork(TEST_SSID);
+        openConfig.shared = false;
+        openConfig.creatorUid = -1;
+
+        result = addNetworkToWifiConfigManager(openConfig, userOtherUid);
+        assertEquals(baseConfigId, result.getNetworkId());
+        assertFalse(result.isNewNetwork());
     }
 
     private void verifyAddDowngradableNetwork(
@@ -8762,6 +8947,249 @@ public class WifiConfigManagerTest extends WifiBaseTest {
                 openNetwork.networkId, TEST_UPDATE_UID, TEST_UPDATE_NAME));
     }
 
+    /**
+     * Verifies that when a network is locked down, only DO/PO can modify it.
+     */
+    @Test
+    public void testCanModifyNetwork_lockedDownNetworkCanOnlyBeModifiedByAdmin() {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+
+        // Add a locked down network. Initial addition must be done by DO/PO.
+        mockIsOrganizationOwnedDeviceAdmin(true);
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.creatorUid = TEST_DO_UID;
+        config.setLockedDown(true);
+        verifyAddNetworkToWifiConfigManager(config);
+
+        // A non-DO/PO user cannot update the network.
+        mockIsOrganizationOwnedDeviceAdmin(false);
+        assertAndSetNetworkBSSID(config, TEST_BSSID);
+        assertFalse(mWifiConfigManager.addOrUpdateNetwork(
+                config, TEST_UPDATE_UID).isSuccess());
+        assertFalse(mWifiConfigManager.removeNetwork(
+                config.networkId, TEST_UPDATE_UID, TEST_UPDATE_NAME));
+
+        // A DO/PO user can update the network.
+        mockIsOrganizationOwnedDeviceAdmin(true);
+        assertTrue(mWifiConfigManager.addOrUpdateNetwork(
+                config, TEST_DO_UID).isSuccess());
+        assertTrue(mWifiConfigManager.removeNetwork(
+                config.networkId, TEST_DO_UID, TEST_DO_NAME));
+    }
+
+    /**
+     * Verifies that when a network is locked down, normal PO can modify it if they are the manager.
+     */
+    @Test
+    public void testCanModifyNetwork_lockedDownNetworkCanBeModifiedByNormalProfileOwnerIfManager() {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+
+        // Mock caller as normal PO (isProfileOwner = true, isOrganizationOwnedDeviceAdmin = false)
+        when(mWifiPermissionsUtil.isProfileOwner(eq(TEST_PO_UID), eq(TEST_PO_NAME)))
+                .thenReturn(true);
+        mockIsOrganizationOwnedDeviceAdmin(false);
+
+        // Add a network by normal PO. It should be managed by this PO.
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.creatorUid = TEST_PO_UID;
+        config.creatorName = TEST_PO_NAME;
+        // PO sets it to locked down. This should succeed now.
+        config.setLockedDown(true);
+
+        // We need to use TEST_PO_UID to add it so that it is marked as managed by PO.
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(
+                config, TEST_PO_UID, TEST_PO_NAME);
+        assertTrue(result.isSuccess());
+        int networkId = result.getNetworkId();
+
+        WifiConfiguration retrieved = mWifiConfigManager.getConfiguredNetwork(networkId);
+        assertTrue(retrieved.isManaged());
+        assertEquals(TEST_PO_UID, retrieved.managedUid);
+        assertTrue(retrieved.isLockedDown());
+
+        // Another app (non-manager, non-admin) cannot update it.
+        assertAndSetNetworkBSSID(retrieved, TEST_BSSID);
+        assertFalse(mWifiConfigManager.addOrUpdateNetwork(
+                retrieved, TEST_UPDATE_UID, TEST_UPDATE_NAME, false).isSuccess());
+        assertFalse(mWifiConfigManager.removeNetwork(
+                networkId, TEST_UPDATE_UID, TEST_UPDATE_NAME));
+
+        // The manager PO can update it.
+        assertTrue(mWifiConfigManager.addOrUpdateNetwork(
+                retrieved, TEST_PO_UID, TEST_PO_NAME, false).isSuccess());
+        assertTrue(mWifiConfigManager.removeNetwork(
+                networkId, TEST_PO_UID, TEST_PO_NAME));
+    }
+
+    /**
+     * Verifies that a non-admin cannot change the managed or locked-down properties of a
+     * configuration.
+     */
+    @Test
+    public void testAddOrUpdateNetwork_restrictManagedOrLockedChangeForNonAdmin() {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+
+        // Add a normal network.
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        verifyAddNetworkToWifiConfigManager(config);
+
+        // Attempting to change isLockedDown to true by non-admin should fail.
+        mockIsOrganizationOwnedDeviceAdmin(false);
+        WifiConfiguration updatedConfig = new WifiConfiguration(config);
+        updatedConfig.setLockedDown(true);
+        NetworkUpdateResult result = mWifiConfigManager.addOrUpdateNetwork(
+                updatedConfig, TEST_UPDATE_UID);
+        assertFalse(result.isSuccess());
+        assertEquals(WifiManager.AddNetworkResult.STATUS_NO_PERMISSION_MODIFY_CONFIG,
+                result.getStatusCode());
+
+        // Attempting to change isManaged to true by non-admin should be ignored,
+        // and update should succeed.
+        updatedConfig = new WifiConfiguration(config);
+        updatedConfig.setManaged(true);
+        result = mWifiConfigManager.addOrUpdateNetwork(updatedConfig, TEST_UPDATE_UID);
+        assertTrue(result.isSuccess());
+        WifiConfiguration retrievedConfig = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertFalse(retrievedConfig.isManaged());
+
+        // Admin can change managed or locked-down properties.
+        mockIsOrganizationOwnedDeviceAdmin(true);
+        updatedConfig = new WifiConfiguration(config);
+        updatedConfig.setLockedDown(true);
+        result = mWifiConfigManager.addOrUpdateNetwork(updatedConfig, TEST_DO_UID);
+        assertTrue(result.isSuccess());
+    }
+
+    /**
+     * Verifies that adding a new network with managed/locked properties is restricted for
+     * non-admins.
+     */
+    @Test
+    public void testAddNetwork_restrictManagedOrLockedChangeForNonAdmin() {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+
+        // 1. Non-admin attempting to add a network with isLockedDown = true should fail.
+        mockIsOrganizationOwnedDeviceAdmin(false);
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.setLockedDown(true);
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(
+                config, TEST_UPDATE_UID, null);
+        assertFalse(result.isSuccess());
+        assertEquals(WifiManager.AddNetworkResult.STATUS_NO_PERMISSION_MODIFY_CONFIG,
+                result.getStatusCode());
+
+        // 2. Non-admin attempting to add a network with isManaged = true should succeed
+        // but isManaged should be false.
+        config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.setManaged(true);
+        result = addNetworkToWifiConfigManager(config, TEST_UPDATE_UID, null);
+        assertTrue(result.isSuccess());
+        WifiConfiguration retrievedConfig = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertFalse(retrievedConfig.isManaged());
+
+        // 3. Admin attempting to add a network with isLockedDown = true should succeed.
+        mockIsOrganizationOwnedDeviceAdmin(true);
+        config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.setLockedDown(true);
+        result = addNetworkToWifiConfigManager(config, TEST_DO_UID, null);
+        assertTrue(result.isSuccess());
+        retrievedConfig = mWifiConfigManager.getConfiguredNetwork(result.getNetworkId());
+        assertTrue(retrievedConfig.isLockedDown());
+    }
+
+    /**
+     * Verifies that removing a locked down network is restricted for non-admins.
+     */
+    @Test
+    public void testRemoveNetwork_restrictLockedDownForNonAdmin() {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+
+        // Admin adds a locked-down network.
+        mockIsOrganizationOwnedDeviceAdmin(true);
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.setLockedDown(true);
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(
+                config, TEST_DO_UID, null);
+        assertTrue(result.isSuccess());
+        int networkId = result.getNetworkId();
+
+        // Non-admin attempts to remove it -> should fail.
+        mockIsOrganizationOwnedDeviceAdmin(false);
+        assertFalse(mWifiConfigManager.removeNetwork(networkId, TEST_UPDATE_UID, TEST_UPDATE_NAME));
+
+        // Admin attempts to remove it -> should succeed.
+        mockIsOrganizationOwnedDeviceAdmin(true);
+        assertTrue(mWifiConfigManager.removeNetwork(networkId, TEST_DO_UID, TEST_DO_NAME));
+    }
+
+    /**
+     * Verifies that enabling or disabling a locked down network is restricted for non-admins.
+     */
+    @Test
+    public void testEnableDisableNetwork_restrictLockedDownForNonAdmin() {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+
+        // Admin adds a locked-down network.
+        mockIsOrganizationOwnedDeviceAdmin(true);
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.setLockedDown(true);
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(
+                config, TEST_DO_UID, null);
+        assertTrue(result.isSuccess());
+        int networkId = result.getNetworkId();
+
+        // Non-admin attempts to enable it -> should fail.
+        mockIsOrganizationOwnedDeviceAdmin(false);
+        assertFalse(mWifiConfigManager.enableNetwork(
+                networkId, false, TEST_UPDATE_UID, TEST_UPDATE_NAME));
+
+        // Non-admin attempts to disable it -> should fail.
+        assertFalse(mWifiConfigManager.disableNetwork(
+                networkId, TEST_UPDATE_UID, TEST_UPDATE_NAME));
+
+        // Admin attempts to enable it -> should succeed.
+        mockIsOrganizationOwnedDeviceAdmin(true);
+        assertTrue(mWifiConfigManager.enableNetwork(
+                networkId, false, TEST_DO_UID, TEST_DO_NAME));
+
+        // Admin attempts to disable it -> should succeed.
+        assertTrue(mWifiConfigManager.disableNetwork(
+                networkId, TEST_DO_UID, TEST_DO_NAME));
+    }
+
+    /**
+     * Verifies that there are no restrictions on managed/locked configurations when the
+     * feature flag is disabled, and that these fields are not set.
+     */
+    @Test
+    public void testAddOrUpdateNetwork_noRestrictionWhenFlagDisabled() {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(false);
+
+        // 1. Non-admin adds a network with isLockedDown = true -> should succeed,
+        // but isLockedDown should be false.
+        mockIsOrganizationOwnedDeviceAdmin(false);
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.setLockedDown(true);
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(
+                config, TEST_UPDATE_UID, null);
+        assertTrue(result.isSuccess());
+        WifiConfiguration retrievedConfig = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertFalse(retrievedConfig.isLockedDown());
+
+        // 2. Non-admin updates an existing network to set isLockedDown = true -> should succeed,
+        // but isLockedDown should remain false.
+        WifiConfiguration config2 = WifiConfigurationTestUtil.createOpenNetwork();
+        verifyAddNetworkToWifiConfigManager(config2);
+        WifiConfiguration updatedConfig = new WifiConfiguration(config2);
+        updatedConfig.setLockedDown(true);
+        result = addNetworkToWifiConfigManager(updatedConfig, TEST_UPDATE_UID, null);
+        assertTrue(result.isSuccess());
+        retrievedConfig = mWifiConfigManager.getConfiguredNetwork(result.getNetworkId());
+        assertFalse(retrievedConfig.isLockedDown());
+    }
 
     /**
      * Verifies that getSavedNetworksForScanDetail returns null when the ScanDetail has no
@@ -8806,6 +9234,7 @@ public class WifiConfigManagerTest extends WifiBaseTest {
      */
     @Test
     public void testGetSavedNetworksForScanDetailWithMultipleMatchingNetworks() {
+        assumeTrue(Environment.isSdkAtLeastC());
         WifiConfiguration openNetwork1 = WifiConfigurationTestUtil.createOpenNetwork();
         openNetwork1.networkId = 0;
         verifyAddNetworkToWifiConfigManager(openNetwork1);
@@ -8954,6 +9383,34 @@ public class WifiConfigManagerTest extends WifiBaseTest {
         assertTrue(retrievedInsecureConfig.isAutoJoinInAdvancedProtectionModeEnabled());
     }
 
+    @Test
+    public void testAapmFeatureAutoJoinForManagedNetworks() {
+        assumeTrue(Environment.isSdkAtLeastC());
+        when(mFeatureFlags.disableInsecureWifiAutojoinWhenAapmOn()).thenReturn(true);
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+
+        // 1. Insecure network, isManaged is true (creator has managed permission)
+        when(mWifiPermissionsUtil.canManageNetwork(anyInt(), any())).thenReturn(true);
+        WifiConfiguration managedInsecureConfig = WifiConfigurationTestUtil.createOpenNetwork();
+        NetworkUpdateResult result1 = addNetworkToWifiConfigManager(managedInsecureConfig);
+        assertTrue(result1.isSuccess());
+        WifiConfiguration retrieved1 = mWifiConfigManager
+                .getConfiguredNetwork(result1.getNetworkId());
+        assertTrue(retrieved1.isManaged());
+        assertTrue(retrieved1.isAutoJoinInAdvancedProtectionModeEnabled()); // NOT disabled
+
+        // 2. Insecure network, isManaged is false (creator does not have managed permission)
+        when(mWifiPermissionsUtil.canManageNetwork(anyInt(), any())).thenReturn(false);
+        WifiConfiguration unmanagedInsecureConfig = WifiConfigurationTestUtil
+                .createOpenNetwork("\"unmanaged_ssid\"");
+        NetworkUpdateResult result2 = addNetworkToWifiConfigManager(unmanagedInsecureConfig);
+        assertTrue(result2.isSuccess());
+        WifiConfiguration retrieved2 = mWifiConfigManager
+                .getConfiguredNetwork(result2.getNetworkId());
+        assertFalse(retrieved2.isManaged());
+        assertFalse(retrieved2.isAutoJoinInAdvancedProtectionModeEnabled()); // Should be disabled
+    }
+
     /**
      * Verify that {@link WifiConfigManager#isNetworkConfigured} can check the
      * existence of a network in internal database correctly.
@@ -9092,5 +9549,386 @@ public class WifiConfigManagerTest extends WifiBaseTest {
 
         retrievedConfig = mWifiConfigManager.getConfiguredNetwork(result.getNetworkId());
         assertTrue(retrievedConfig.isAutoJoinInAdvancedProtectionModeEnabled());
+    }
+
+    @Test
+    public void testAddPrivateNetworkUpdatesToSharedWhenSharedExistsOverlayTrue() {
+        assumeTrue(Environment.isSdkAtLeastC());
+        mResources.setBoolean(R.bool.config_wifiAlwaysPreferSharedMechanism, true);
+
+        String ssid = "\"test_shared_private_conflict\"";
+        // Create a shared config
+        WifiConfiguration sharedConfig = WifiConfigurationTestUtil.createOpenNetwork(ssid);
+        sharedConfig.shared = true;
+        NetworkUpdateResult resultShared = addNetworkToWifiConfigManager(sharedConfig);
+        assertTrue(resultShared.isSuccess());
+
+        // Create a private config for the same network
+        WifiConfiguration privateConfig = WifiConfigurationTestUtil.createOpenNetwork(ssid);
+        privateConfig.shared = false;
+        NetworkUpdateResult resultPrivate = addNetworkToWifiConfigManager(privateConfig);
+        assertTrue(resultPrivate.isSuccess());
+        WifiConfiguration retrievedConfig =
+                mWifiConfigManager.getConfiguredNetwork(resultPrivate.getNetworkId());
+        assertTrue(retrievedConfig.shared);
+    }
+
+    @Test
+    public void testAddPrivateNetworkNotUpdatedToSharedWhenSharedExistsOverlayFalseSdkAtLeastC() {
+        assumeTrue(Environment.isSdkAtLeastC());
+        mResources.setBoolean(R.bool.config_wifiAlwaysPreferSharedMechanism, false);
+
+        String ssid = "\"test_shared_private_conflict\"";
+        // Create a shared config
+        WifiConfiguration sharedConfig = WifiConfigurationTestUtil.createOpenNetwork(ssid);
+        sharedConfig.shared = true;
+        NetworkUpdateResult resultShared = addNetworkToWifiConfigManager(sharedConfig);
+        assertTrue(resultShared.isSuccess());
+
+        // Create a private config for the same network
+        WifiConfiguration privateConfig = WifiConfigurationTestUtil.createOpenNetwork(ssid);
+        privateConfig.shared = false;
+        NetworkUpdateResult resultPrivate = addNetworkToWifiConfigManager(privateConfig);
+        assertTrue(resultPrivate.isSuccess());
+        WifiConfiguration retrievedConfig =
+                mWifiConfigManager.getConfiguredNetwork(resultPrivate.getNetworkId());
+        assertFalse(retrievedConfig.shared);
+    }
+
+    @Test
+    public void testAddPrivateNetworkUpdatesToSharedWhenSharedExistsOverlayFalseSdkNotAtLeastC() {
+        assumeFalse(Environment.isSdkAtLeastC());
+        mResources.setBoolean(R.bool.config_wifiAlwaysPreferSharedMechanism, false);
+
+        String ssid = "\"test_shared_private_conflict\"";
+        // Create a shared config
+        WifiConfiguration sharedConfig = WifiConfigurationTestUtil.createOpenNetwork(ssid);
+        sharedConfig.shared = true;
+        NetworkUpdateResult resultShared = addNetworkToWifiConfigManager(sharedConfig);
+        assertTrue(resultShared.isSuccess());
+
+        // Create a private config for the same network
+        WifiConfiguration privateConfig = WifiConfigurationTestUtil.createOpenNetwork(ssid);
+        privateConfig.shared = false;
+        NetworkUpdateResult resultPrivate = addNetworkToWifiConfigManager(privateConfig);
+        assertTrue(resultPrivate.isSuccess());
+        WifiConfiguration retrievedConfig =
+                mWifiConfigManager.getConfiguredNetwork(resultPrivate.getNetworkId());
+        assertTrue(retrievedConfig.shared);
+    }
+
+    @Test
+    public void testAddPrivateNetworkUpdatesToSharedWhenSharedExistsOverlayTrueSdkNotAtLeastC() {
+        assumeFalse(Environment.isSdkAtLeastC());
+        mResources.setBoolean(R.bool.config_wifiAlwaysPreferSharedMechanism, true);
+
+        String ssid = "\"test_shared_private_conflict\"";
+        // Create a shared config
+        WifiConfiguration sharedConfig = WifiConfigurationTestUtil.createOpenNetwork(ssid);
+        sharedConfig.shared = true;
+        NetworkUpdateResult resultShared = addNetworkToWifiConfigManager(sharedConfig);
+        assertTrue(resultShared.isSuccess());
+
+        // Create a private config for the same network
+        WifiConfiguration privateConfig = WifiConfigurationTestUtil.createOpenNetwork(ssid);
+        privateConfig.shared = false;
+        NetworkUpdateResult resultPrivate = addNetworkToWifiConfigManager(privateConfig);
+        assertTrue(resultPrivate.isSuccess());
+        WifiConfiguration retrievedConfig =
+                mWifiConfigManager.getConfiguredNetwork(resultPrivate.getNetworkId());
+        assertTrue(retrievedConfig.shared);
+    }
+
+    /**
+
+    /**
+     * Verifies that scan detail cache is trimmed down to the optimized limits
+     * when the flag is enabled and the size of the cache for a network exceeds
+     * the optimized max size.
+     */
+    @Test
+    public void testScanDetailCacheTrimForNetworkOptimized() {
+        when(mFeatureFlags.optimizeScanDetailCacheSize()).thenReturn(true);
+
+        // Add a single network.
+        WifiConfiguration openNetwork = WifiConfigurationTestUtil.createOpenNetwork();
+        verifyAddNetworkToWifiConfigManager(openNetwork);
+
+        ScanDetailCache scanDetailCache;
+        String testBssidPrefix = "00:a5:b8:c9:45:";
+
+        // We use the optimized constants: Max = 48, Trim = 32
+        int optimizedMaxSize = 48;
+        int optimizedTrimSize = 32;
+
+        // Modify |BSSID| field in the scan result and add copies of scan detail
+        // |optimizedMaxSize| times.
+        int scanDetailNum = 1;
+        for (; scanDetailNum <= optimizedMaxSize; scanDetailNum++) {
+            // Create fake scan detail caches with different BSSID for the network.
+            ScanDetail scanDetail =
+                    createScanDetailForNetwork(
+                            openNetwork,
+                            testBssidPrefix
+                                    + (scanDetailNum < 16 ? "0" : "")
+                                    + Integer.toHexString(scanDetailNum));
+            mWifiConfigManager.updateScanDetailForNetwork(openNetwork.networkId, scanDetail);
+
+            // The size of scan detail cache should keep growing until it hits |optimizedMaxSize|.
+            scanDetailCache =
+                    mWifiConfigManager.getScanDetailCacheForNetwork(openNetwork.networkId);
+            assertEquals(scanDetailNum, scanDetailCache.size());
+        }
+
+        // Now add the |optimizedMaxSize + 1| entry. This should trigger the trim.
+        ScanDetail scanDetail =
+                createScanDetailForNetwork(
+                        openNetwork,
+                        testBssidPrefix
+                                + (scanDetailNum < 16 ? "0" : "")
+                                + Integer.toHexString(scanDetailNum));
+        assertNotNull(mWifiConfigManager.getSavedNetworkForScanDetailAndCache(scanDetail));
+
+        // Retrieve the scan detail cache and ensure that the size was trimmed down to
+        // |optimizedTrimSize + 1|. The "+1" is to account for the new entry that
+        // was added after the trim.
+        scanDetailCache = mWifiConfigManager.getScanDetailCacheForNetwork(openNetwork.networkId);
+        assertEquals(optimizedTrimSize + 1, scanDetailCache.size());
+    }
+
+    /**
+     * Verifies that adding a network by a Device Owner sets isManaged to true.
+     */
+    @Test
+    public void testAddNetworkByDeviceOwnerSetsIsManaged() throws Exception {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.creatorName = TEST_DO_NAME;
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(config, TEST_DO_UID);
+        assertTrue(result.isSuccess());
+
+        WifiConfiguration retrieved = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertTrue(retrieved.isManaged());
+    }
+
+    /**
+     * Verifies that adding a network by a Device Owner does NOT set
+     * isManaged to true if the flag is disabled.
+     */
+    @Test
+    public void testAddNetworkByDeviceOwnerIsManagedDisabledIfFlagOff() throws Exception {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(false);
+
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.creatorName = TEST_DO_NAME;
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(config, TEST_DO_UID);
+        assertTrue(result.isSuccess());
+
+        WifiConfiguration retrieved = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertFalse(retrieved.isManaged());
+    }
+
+    /**
+     * Verifies that adding a network by a Profile Owner sets isManaged to true.
+     */
+    @Test
+    public void testAddNetworkByProfileOwnerSetsIsManaged() throws Exception {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.creatorName = TEST_PO_NAME;
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(config, TEST_PO_UID);
+        assertTrue(result.isSuccess());
+
+        WifiConfiguration retrieved = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertTrue(retrieved.isManaged());
+    }
+
+    /**
+     * Verifies that updating a network and overriding its creator to DO sets isManaged to true.
+     */
+    @Test
+    public void testUpdateNetworkOverrideCreatorToDeviceOwnerSetsIsManaged() throws Exception {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+        mockIsOrganizationOwnedDeviceAdmin(false);
+
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.creatorName = TEST_NO_PERM_NAME;
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(config, TEST_NO_PERM_UID);
+        assertTrue(result.isSuccess());
+
+        WifiConfiguration retrieved = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertFalse(retrieved.isManaged());
+
+        // Now update the configuration, overriding the creator with DO
+        mockIsOrganizationOwnedDeviceAdmin(true);
+
+        WifiConfiguration updateConfig = new WifiConfiguration(retrieved);
+        updateConfig.creatorName = TEST_DO_NAME;
+
+        NetworkUpdateResult updateResult = mWifiConfigManager.addOrUpdateNetwork(
+                updateConfig, TEST_DO_UID, TEST_DO_NAME, true /* overrideCreator */);
+        assertTrue(updateResult.isSuccess());
+
+        WifiConfiguration retrievedUpdated = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertTrue(retrievedUpdated.isManaged());
+    }
+
+    /**
+     * Verifies that when a non-DO/PO network is updated by a DO/PO, isManaged is set to true.
+     */
+    @Test
+    public void testUpdateByDeviceOwnerNoOverrideSetsManaged() throws Exception {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+        mockIsOrganizationOwnedDeviceAdmin(false);
+
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.creatorName = TEST_NO_PERM_NAME;
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(config, TEST_NO_PERM_UID);
+        assertTrue(result.isSuccess());
+
+        WifiConfiguration retrieved = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertFalse(retrieved.isManaged());
+
+        // Now update the configuration by DO, but without overriding the creator
+        mockIsOrganizationOwnedDeviceAdmin(true);
+
+        WifiConfiguration updateConfig = new WifiConfiguration(retrieved);
+        // Note: overrideCreator is set to false, so creator remains
+        // normalPackage/normalUid, but lastUpdateUid becomes DO
+        NetworkUpdateResult updateResult = mWifiConfigManager.addOrUpdateNetwork(
+                updateConfig, TEST_DO_UID, TEST_DO_NAME, false /* overrideCreator */);
+        assertTrue(updateResult.isSuccess());
+
+        WifiConfiguration retrievedUpdated = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertTrue(retrievedUpdated.isManaged());
+        assertEquals(TEST_NO_PERM_UID, retrievedUpdated.creatorUid);
+        assertEquals(TEST_DO_UID, retrievedUpdated.lastUpdateUid);
+    }
+
+    /**
+     * Verifies that a managed network remains managed even if updated by a non-DO/PO app.
+     */
+    @Test
+    public void testManagedNetworkUpdatedByNonDeviceOwnerRemainsManaged() throws Exception {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+        mockIsOrganizationOwnedDeviceAdmin(true);
+
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.creatorName = TEST_DO_NAME;
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(config, TEST_DO_UID);
+        assertTrue(result.isSuccess());
+
+        WifiConfiguration retrieved = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertTrue(retrieved.isManaged());
+
+        // Now update by a normal app
+        mockIsOrganizationOwnedDeviceAdmin(false);
+
+        WifiConfiguration updateConfig = new WifiConfiguration(retrieved);
+        NetworkUpdateResult updateResult = mWifiConfigManager.addOrUpdateNetwork(
+                updateConfig, TEST_NO_PERM_UID, TEST_NO_PERM_NAME, false /* overrideCreator */);
+        assertTrue(updateResult.isSuccess());
+
+        WifiConfiguration retrievedUpdated = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertTrue(retrievedUpdated.isManaged());
+        assertEquals(TEST_DO_UID, retrievedUpdated.creatorUid);
+        assertEquals(TEST_NO_PERM_UID, retrievedUpdated.lastUpdateUid);
+    }
+
+    /**
+     * Verifies that when a configuration is added by a Device Owner, managedUid is set to
+     * creatorUid.
+     */
+    @Test
+    public void testAddNetworkByDeviceOwnerSetsManagedUid() throws Exception {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+        mockIsOrganizationOwnedDeviceAdmin(true);
+
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.creatorName = TEST_DO_NAME;
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(config, TEST_DO_UID);
+        assertTrue(result.isSuccess());
+
+        WifiConfiguration retrieved = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertTrue(retrieved.isManaged());
+        assertEquals(TEST_DO_UID, retrieved.managedUid);
+    }
+
+    /**
+     * Verifies that when a non-managed configuration is updated by a Device Owner,
+     * managedUid is updated to the DO's Uid.
+     */
+    @Test
+    public void testUpdateNetworkByDeviceOwnerSetsManagedUid() throws Exception {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+        mockIsOrganizationOwnedDeviceAdmin(false);
+
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.creatorName = TEST_NO_PERM_NAME;
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(config, TEST_NO_PERM_UID);
+        assertTrue(result.isSuccess());
+
+        WifiConfiguration retrieved = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertFalse(retrieved.isManaged());
+        assertEquals(-1, retrieved.managedUid);
+
+        // Now update the configuration by DO
+        mockIsOrganizationOwnedDeviceAdmin(true);
+
+        WifiConfiguration updateConfig = new WifiConfiguration(retrieved);
+        NetworkUpdateResult updateResult = mWifiConfigManager.addOrUpdateNetwork(
+                updateConfig, TEST_DO_UID, TEST_DO_NAME, false /* overrideCreator */);
+        assertTrue(updateResult.isSuccess());
+
+        WifiConfiguration retrievedUpdated = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertTrue(retrievedUpdated.isManaged());
+        assertEquals(TEST_DO_UID, retrievedUpdated.managedUid);
+    }
+
+    /**
+     * Verifies that a managed configuration's managedUid remains unchanged when
+     * updated by a non-DO/PO app.
+     */
+    @Test
+    public void testManagedUidMaintainedWhenUpdatedByNonDeviceOwner() throws Exception {
+        when(mFeatureFlags.managedWifiForMum()).thenReturn(true);
+        mockIsOrganizationOwnedDeviceAdmin(true);
+
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        config.creatorName = TEST_DO_NAME;
+        NetworkUpdateResult result = addNetworkToWifiConfigManager(config, TEST_DO_UID);
+        assertTrue(result.isSuccess());
+
+        WifiConfiguration retrieved = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertTrue(retrieved.isManaged());
+        assertEquals(TEST_DO_UID, retrieved.managedUid);
+
+        // Now update by a normal app
+        mockIsOrganizationOwnedDeviceAdmin(false);
+
+        WifiConfiguration updateConfig = new WifiConfiguration(retrieved);
+        NetworkUpdateResult updateResult = mWifiConfigManager.addOrUpdateNetwork(
+                updateConfig, TEST_NO_PERM_UID, TEST_NO_PERM_NAME, false /* overrideCreator */);
+        assertTrue(updateResult.isSuccess());
+
+        WifiConfiguration retrievedUpdated = mWifiConfigManager
+                .getConfiguredNetwork(result.getNetworkId());
+        assertTrue(retrievedUpdated.isManaged());
+        assertEquals(TEST_DO_UID, retrievedUpdated.managedUid); // managedUid is preserved!
     }
 }

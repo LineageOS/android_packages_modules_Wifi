@@ -155,7 +155,7 @@ cc_prebuilt_binary {
     name: "wpa_supplicant_mainline",
 
     shared_libs: [
-        "android.hardware.wifi.supplicant-V5-ndk",
+        "android.hardware.wifi.supplicant-V6-ndk",
         "android.system.wifi.mainline_supplicant-ndk",
         "libbase",
         "libbinder_ndk",
@@ -179,8 +179,15 @@ cc_prebuilt_binary {
 
     arch: {
         arm64: {
-            srcs: ["prebuilts/version_202605-0/arm64/wpa_supplicant_mainline"],
-            enabled: true,
+            srcs: select(release_flag("RELEASE_WIFI_MAINLINE_SUPPLICANT_VERSION"), {
+                "": [],
+                "202605-0": ["prebuilts/version_202605-0/arm64/wpa_supplicant_mainline"],
+                default: [],
+            }),
+            enabled: select(release_flag("RELEASE_WIFI_MAINLINE_SUPPLICANT_VERSION"), {
+                "": false,
+                default: false,
+            }),
         },
     },
 

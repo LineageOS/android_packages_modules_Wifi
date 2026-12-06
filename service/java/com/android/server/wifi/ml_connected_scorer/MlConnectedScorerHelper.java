@@ -25,10 +25,22 @@ import static com.android.server.wifi.ml_connected_scorer.Flags.SCORE_BREACHING_
 import static com.android.server.wifi.ml_connected_scorer.Flags.SCORE_LOW_RSSI_THR_DBM;
 import static com.android.server.wifi.ml_connected_scorer.Flags.SCORE_LOW_TX_BAD_THR;
 import static com.android.server.wifi.ml_connected_scorer.Flags.SCORE_LOW_TX_SUCCESS_TO_BAD_RATIO_THR;
+import static com.android.server.wifi.proto.nano.WifiMetricsProto.WifiIsUnusableEvent.TYPE_DATA_STALL_BAD_TX;
+import static com.android.server.wifi.proto.nano.WifiMetricsProto.WifiIsUnusableEvent.TYPE_DATA_STALL_BAD_TX_VOIP;
+import static com.android.server.wifi.proto.nano.WifiMetricsProto.WifiIsUnusableEvent.TYPE_DATA_STALL_BOTH;
+import static com.android.server.wifi.proto.nano.WifiMetricsProto.WifiIsUnusableEvent.TYPE_DATA_STALL_BOTH_VOIP;
+import static com.android.server.wifi.proto.nano.WifiMetricsProto.WifiIsUnusableEvent.TYPE_DATA_STALL_TX_WITHOUT_RX;
+import static com.android.server.wifi.proto.nano.WifiMetricsProto.WifiIsUnusableEvent.TYPE_DATA_STALL_TX_WITHOUT_RX_VOIP;
+
 
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiUsabilityStatsEntry;
 import android.util.Log;
+
+import com.android.modules.utils.build.SdkLevel;
+import com.android.server.wifi.ScoringParams;
+import com.android.server.wifi.WifiVoipDetector;
+
 
 /** Class to store a buffer of wifi stats and call classifier. */
 public class MlConnectedScorerHelper {
@@ -90,6 +102,52 @@ public class MlConnectedScorerHelper {
                 && stats.getRxLinkSpeedMbps() > 0;
         boolean isRssiLow = stats.getRssi() < SCORE_BREACHING_RSSI_THRESHOLD;
         return isRssiLow && (isTxLinkSpeedVeryLow || isRxLinkSpeedVeryLow);
+    }
+
+    public int adjustScore(int score, boolean isSameBssidAndFreq, int rssi, int frequency,
+            ScoringParams scoringParams) {
+        if (rssi < (scoringParams.getExitRssi(frequency) - 3)) {
+            // Force to a low score in case the ML model doesn't work with outliers.
+            return 0;
+        }
+        if (!isSameBssidAndFreq) {
+            // Force to a high score so that the new network has the chance to evaluate
+            return (int) Constants.MAX_SCORE;
+        }
+        return score;
+    }
+
+    /**
+     * Return true if the score is low.
+     */
+    public boolean isWifiVoipOn(WifiVoipDetector wifiVoipDetector) {
+        return wifiVoipDetector != null && SdkLevel.isAtLeastV()
+                && wifiVoipDetector.isWifiVoipOn();
+    }
+
+    /**
+     * Return true if the data stall is a legacy data stall.
+     *
+     * @param statusDataStall The data stall status.
+     */
+    public boolean isLegacyDataStall(int statusDataStall) {
+        return statusDataStall == TYPE_DATA_STALL_BAD_TX
+                || statusDataStall == TYPE_DATA_STALL_TX_WITHOUT_RX
+                || statusDataStall == TYPE_DATA_STALL_BOTH
+                || statusDataStall == TYPE_DATA_STALL_BAD_TX_VOIP
+                || statusDataStall == TYPE_DATA_STALL_TX_WITHOUT_RX_VOIP
+                || statusDataStall == TYPE_DATA_STALL_BOTH_VOIP;
+    }
+
+    /**
+     * Return true if the data stall is a VOIP data stall.
+     *
+     * @param statusDataStall The data stall status.
+     */
+    public boolean isVoipDataStall(int statusDataStall) {
+        return statusDataStall == TYPE_DATA_STALL_BAD_TX_VOIP
+                || statusDataStall == TYPE_DATA_STALL_TX_WITHOUT_RX_VOIP
+                || statusDataStall == TYPE_DATA_STALL_BOTH_VOIP;
     }
 
     /**

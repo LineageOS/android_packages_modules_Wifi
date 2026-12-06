@@ -654,7 +654,7 @@ public class WifiAwareNativeApi implements WifiAwareShellCommand.DelegatedShellC
             int channel, byte[] peer, String interfaceName,
             boolean isOutOfBand, byte[] appInfo, Capabilities capabilities,
             WifiAwareDataPathSecurityConfig securityConfig, byte pubSubId,
-        boolean frameProtectionEnabled) {
+            boolean frameProtectionEnabled, NDLSchedule[] schedules) {
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "initiateDataPath: transactionId=" + transactionId + ", peerId=" + peerId
                     + ", channelRequestType=" + channelRequestType + ", channel=" + channel
@@ -677,7 +677,7 @@ public class WifiAwareNativeApi implements WifiAwareShellCommand.DelegatedShellC
         if (supplicant != null) {
             return supplicant.initiateDataPath(transactionId, peerId, channelRequestType, channel,
                     peerMac, interfaceName, isOutOfBand, appInfo, securityConfig, pubSubId,
-                    frameProtectionEnabled);
+                    frameProtectionEnabled, schedules);
         }
 
         WifiNanIface iface = mHal.getWifiNanIface();
@@ -714,7 +714,8 @@ public class WifiAwareNativeApi implements WifiAwareShellCommand.DelegatedShellC
             String interfaceName, byte[] appInfo,
             boolean isOutOfBand, Capabilities capabilities,
             WifiAwareDataPathSecurityConfig securityConfig, byte pubSubId,
-            boolean frameProtectionEnabled, byte[] peerMac, byte[] ndiInitMac) {
+            boolean frameProtectionEnabled, byte[] peerMac, byte[] ndiInitMac,
+            NDLSchedule[] schedules) {
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "respondToDataPathRequest: transactionId=" + transactionId + ", accept="
                     + accept + ", int ndpId=" + ndpId + ", interfaceName=" + interfaceName
@@ -730,7 +731,7 @@ public class WifiAwareNativeApi implements WifiAwareShellCommand.DelegatedShellC
         if (supplicant != null) {
             return supplicant.respondToDataPathRequest(transactionId, accept, ndpId, interfaceName,
                     appInfo, isOutOfBand, securityConfig, pubSubId,
-                    frameProtectionEnabled, peerMac, ndiInitMac);
+                    frameProtectionEnabled, peerMac, ndiInitMac, schedules);
         }
 
         WifiNanIface iface = mHal.getWifiNanIface();
@@ -775,6 +776,25 @@ public class WifiAwareNativeApi implements WifiAwareShellCommand.DelegatedShellC
             return false;
         }
         return iface.endDataPath(transactionId, ndpId);
+    }
+
+    /**
+     * Set local NDL schedule.
+     *
+     * @param transactionId Transaction ID for the transaction - used in the async callback to
+     *                      match with the original request.
+     * @param schedules     Local NDL schedule
+     */
+    public boolean setSchedule(short transactionId, NDLSchedule[] schedules) {
+        if (mVerboseLoggingEnabled) {
+            Log.v(TAG, "setSchedule: transactionId=" + transactionId);
+        }
+        recordTransactionId(transactionId);
+        AwareIfaceAidlSupplicantImpl supplicant = mHal.getSupplicantNanIface();
+        if (supplicant != null) {
+            return supplicant.setSchedule(transactionId, schedules);
+        }
+        return false;
     }
 
     /**

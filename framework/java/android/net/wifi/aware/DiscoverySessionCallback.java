@@ -18,7 +18,6 @@ package android.net.wifi.aware;
 
 import static com.android.ranging.flags.Flags.FLAG_RANGING_RTT_ENABLED;
 import static com.android.wifi.flags.Flags.FLAG_MULTI_PEER_AWARE_DATAPATH;
-import static com.android.wifi.flags.Flags.FLAG_SEND_SERVICE_SPECIFIC_INFO_IN_BOOTSTRAPPING_REQUEST;
 
 import android.annotation.FlaggedApi;
 import android.annotation.NonNull;
@@ -103,7 +102,6 @@ public class DiscoverySessionCallback {
     /**
      * Called when a discovery session (publish or subscribe) has been suspended successfully.
      * Suspension is triggered by {@link DiscoverySession#suspend()}.
-     * @hide
      */
     @SystemApi
     public void onSessionSuspendSucceeded() {
@@ -119,7 +117,6 @@ public class DiscoverySessionCallback {
      *      {@link WifiAwareManager#WIFI_AWARE_SUSPEND_INVALID_SESSION},
      *      {@link WifiAwareManager#WIFI_AWARE_SUSPEND_CANNOT_SUSPEND},
      *      {@link WifiAwareManager#WIFI_AWARE_SUSPEND_INTERNAL_ERROR}
-     * @hide
      */
     @SystemApi
     public void onSessionSuspendFailed(
@@ -130,7 +127,6 @@ public class DiscoverySessionCallback {
     /**
      * Called when a discovery session (publish or subscribe) has been resumed from suspension
      * successfully. Resumption is triggered by {@link DiscoverySession#resume()}.
-     * @hide
      */
     @SystemApi
     public void onSessionResumeSucceeded() {
@@ -145,7 +141,6 @@ public class DiscoverySessionCallback {
      *      {@link WifiAwareManager#WIFI_AWARE_RESUME_REDUNDANT_REQUEST},
      *      {@link WifiAwareManager#WIFI_AWARE_RESUME_INVALID_SESSION},
      *      {@link WifiAwareManager#WIFI_AWARE_RESUME_INTERNAL_ERROR}
-     * @hide
      */
     @SystemApi
     public void onSessionResumeFailed(
@@ -397,7 +392,6 @@ public class DiscoverySessionCallback {
      *                   It will be non-null only on publisher side when the peer sets a message in
      *                   its bootstrapping request. It will always be null on subscriber side.
      */
-    @FlaggedApi(FLAG_SEND_SERVICE_SPECIFIC_INFO_IN_BOOTSTRAPPING_REQUEST)
     public void onBootstrappingSucceeded(@NonNull PeerHandle peerHandle,
             @AwarePairingConfig.BootstrappingMethod int method,
             @Nullable byte[] message){
@@ -417,7 +411,6 @@ public class DiscoverySessionCallback {
      * Callback indicating that ranging results have been received.
      *
      * @param rangingResults List of range measurements.
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -431,7 +424,6 @@ public class DiscoverySessionCallback {
      * @param peerHandle The peer's handle for the data path request.
      * @param info The network information of the connected data path.
      */
-    @FlaggedApi(FLAG_MULTI_PEER_AWARE_DATAPATH)
     public void onDataPathConnected(@NonNull PeerHandle peerHandle,
             @NonNull WifiAwareNetworkInfo info) {
 
@@ -443,7 +435,6 @@ public class DiscoverySessionCallback {
      * @param peerHandle The peer's handle for the data path request.
      * @param reason The reason for the data path connection failure.
      */
-    @FlaggedApi(FLAG_MULTI_PEER_AWARE_DATAPATH)
     public void onDataPathRequestFailed(@NonNull PeerHandle peerHandle,
             @AwareDataPathRequest.DataPathConnectionFailureReason int reason) {
 
@@ -455,7 +446,6 @@ public class DiscoverySessionCallback {
      *
      * @param peerHandle The peer's handle for the data path request.
      */
-    @FlaggedApi(FLAG_MULTI_PEER_AWARE_DATAPATH)
     public void onDataPathDisconnected(@NonNull PeerHandle peerHandle) {
 
     }
@@ -469,8 +459,6 @@ public class DiscoverySessionCallback {
      *
      * @param peerHandle The peer's handle for the data path request.
      */
-
-    @FlaggedApi(FLAG_MULTI_PEER_AWARE_DATAPATH)
     public void onDataPathRequestReceived(@NonNull PeerHandle peerHandle) {
 
     }

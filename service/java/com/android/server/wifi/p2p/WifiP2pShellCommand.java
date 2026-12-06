@@ -404,6 +404,17 @@ public class WifiP2pShellCommand extends BasicShellCommandHandler {
                 countDownLatch.await(1000, TimeUnit.MILLISECONDS);
                 return 0;
             }
+            case "set-external-gateway": {
+                String ipStr = getNextArg();
+                java.net.Inet4Address gateway = null;
+                if (ipStr != null && !ipStr.isEmpty() && !ipStr.equals("null")) {
+                    gateway = (java.net.Inet4Address) java.net.InetAddress.getByName(ipStr);
+                }
+                mWifiP2pManager.setGroupExternalGateway(
+                        sWifiP2pChannel, gateway, actionListener);
+                countDownLatch.await(1000, TimeUnit.MILLISECONDS);
+                return 0;
+            }
             default:
                 return handleDefaultCommands(cmd);
         }
@@ -548,6 +559,33 @@ public class WifiP2pShellCommand extends BasicShellCommandHandler {
             builder.setGroupOperatingFrequency(operatingBandOrFreq);
         }
         builder.enablePersistentMode(isPersistent);
+        String option = getNextOption();
+        while (option != null) {
+            if (option.equals("-p")) {
+                if (SdkLevel.isAtLeastB()) {
+                    try {
+                        int pccMode = Integer.parseInt(getNextArgRequired());
+                        builder.setPccModeConnectionType(pccMode);
+                    } catch (UnsupportedOperationException e) {
+                        pw.println("Error: " + e.getMessage());
+                        return null;
+                    } catch (NumberFormatException e) {
+                        pw.println("Invalid PCC Mode - must be an integer");
+                        return null;
+                    } catch (IllegalArgumentException e) {
+                        pw.println("Error: " + e.getMessage());
+                        return null;
+                    }
+                } else {
+                    pw.println("Warning: PCC Mode is only supported on Android B"
+                        + " or later. Ignoring.");
+                    getNextArg();
+                }
+            } else {
+                pw.println("Ignoring unknown option " + option);
+            }
+            option = getNextOption();
+        }
         return builder.build();
     }
 
@@ -648,12 +686,17 @@ public class WifiP2pShellCommand extends BasicShellCommandHandler {
                 + "' to select IPv6 link-local.");
         pw.println("    Connect to a device with provided params.");
         pw.println("  connect-with-config <network name> <passphrase>"
-                        + " <bandOrFreq> <persistent>");
+                        + " <bandOrFreq> <persistent> [-p <pccMode>]");
         pw.println("    <bandOrFreq> - select the preferred band or frequency.");
         pw.println("        - Use '2' to select 2.4GHz band as the preferred band");
         pw.println("        - Use '5' to select 5GHz band as the preferred band");
         pw.println("        - Use a frequency in MHz to indicate the preferred frequency.");
         pw.println("    <persistent> true for a persistent group; otherwise false.");
+        pw.println("    -p <pccMode> - (Optional) Set PCC connection type (supported on Android B"
+                        + " or later):");
+        pw.println("        - 0: LEGACY_ONLY (R1 only)");
+        pw.println("        - 1: LEGACY_OR_R2 (Dynamic negotiation)");
+        pw.println("        - 2: R2_ONLY (Strict R2)");
         pw.println("    Connect to a device with a configuration.");
         pw.println("  remove-client <peerAddress>");
         pw.println("    <peerAddress> the MAC address of the p2p client.");
@@ -663,15 +706,23 @@ public class WifiP2pShellCommand extends BasicShellCommandHandler {
         pw.println("  create-group");
         pw.println("    Create a persistent autonomous group.");
         pw.println("  create-group-with-config <network name> <passphrase>"
-                        + " <bandOrFreq> <persistent>");
+                        + " <bandOrFreq> <persistent> [-p <pccMode>]");
         pw.println("    <bandOrFreq> - select the preferred band or frequency.");
         pw.println("        - Use '2' to select 2.4GHz band as the preferred band");
         pw.println("        - Use '5' to select 5GHz band as the preferred band");
         pw.println("        - Use a frequency in MHz to indicate the preferred frequency.");
         pw.println("    <persistent> true for a persistent group; otherwise false.");
         pw.println("    Create an autonomous group with a configuration.");
+        pw.println("    -p <pccMode> - (Optional) Set PCC connection type (supported on Android B"
+                        + " or later):");
+        pw.println("        - 0: LEGACY_ONLY (R1 only)");
+        pw.println("        - 1: LEGACY_OR_R2 (Dynamic negotiation)");
+        pw.println("        - 2: R2_ONLY (Strict R2)");
         pw.println("  remove-group");
         pw.println("    Remove current formed group.");
+        pw.println("  set-external-gateway <ipAddress|null>");
+        pw.println("    Set external gateway IP address for the established group, "
+                + "or null to clear.");
         pw.println();
     }
 }

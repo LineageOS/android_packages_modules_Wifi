@@ -24,6 +24,7 @@ import android.net.wifi.MscsParams;
 import android.net.wifi.QosPolicyParams;
 import android.net.wifi.SecurityParams;
 import android.net.wifi.WifiConfiguration;
+import android.net.wifi.WifiSignalPollResults;
 import android.net.wifi.usd.PublishConfig;
 import android.net.wifi.usd.SubscribeConfig;
 import android.os.Handler;
@@ -868,7 +869,7 @@ public class SupplicantStaIfaceHal {
      * @return true if the AIDL service is being used, false otherwise.
      */
     public boolean isAidlService() {
-        return mStaIfaceHal != null && mStaIfaceHal instanceof SupplicantStaIfaceHalAidlVendorImpl;
+        return mStaIfaceHal != null && mStaIfaceHal instanceof SupplicantStaIfaceHalAidlBase;
     }
 
     /**
@@ -878,7 +879,7 @@ public class SupplicantStaIfaceHal {
      * @return true if the AIDL service is available and >= the expected version, false otherwise.
      */
     public boolean isAidlServiceVersionAtLeast(int expectedVersion) {
-        return isAidlService() && ((SupplicantStaIfaceHalAidlVendorImpl) mStaIfaceHal)
+        return isAidlService() && ((SupplicantStaIfaceHalAidlBase) mStaIfaceHal)
                 .isServiceVersionAtLeast(expectedVersion);
     }
 
@@ -958,6 +959,22 @@ public class SupplicantStaIfaceHal {
                 return handleNullHal(methodStr);
             }
             return mStaIfaceHal.setupIface(ifaceName);
+        }
+    }
+
+    /**
+     * Check if a STA interface is setup.
+     *
+     * @param ifaceName Name of the interface.
+     * @return true on success, false otherwise.
+     */
+    public boolean isIfaceSetup(@NonNull String ifaceName) {
+        synchronized (mLock) {
+            String methodStr = "isIfaceSetup";
+            if (mStaIfaceHal == null) {
+                return handleNullHal(methodStr);
+            }
+            return mStaIfaceHal.isIfaceSetup(ifaceName);
         }
     }
 
@@ -1748,7 +1765,20 @@ public class SupplicantStaIfaceHal {
     }
 
     /**
-     * Set country code.
+     * Get the PMKID for the BSSID.
+     *
+     * @param bssid the BSSID to be queried.
+     * @return the PMKID associated with the BSSID; otherwise, null.
+     */
+    public byte[] getPmkid(@NonNull MacAddress bssid) {
+        synchronized (mLock) {
+            if (mStaIfaceHal == null) return null;
+            return mStaIfaceHal.getPmkid(bssid);
+        }
+    }
+
+    /**
+     * Set the country code.
      *
      * @param ifaceName Name of the interface.
      * @param codeStr 2 byte ASCII string. For ex: US, CA.

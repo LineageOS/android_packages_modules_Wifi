@@ -24,10 +24,13 @@ import android.net.wifi.BlockingOption;
 import android.net.wifi.CoexUnsafeChannel;
 import android.net.wifi.IActionListener;
 import android.net.wifi.IBooleanListener;
+import android.net.wifi.IBooleanListenerWithFailure;
 import android.net.wifi.IByteArrayListener;
 import android.net.wifi.ICoexCallback;
+import android.net.wifi.IDeviceWiphyCapabilitiesCallback;
 import android.net.wifi.IDppCallback;
 import android.net.wifi.IIntegerListener;
+import android.net.wifi.IIntegerListenerWithFailure;
 import android.net.wifi.IInterfaceCreationInfoCallback;
 import android.net.wifi.ILastCallerListener;
 import android.net.wifi.IListListener;
@@ -44,6 +47,7 @@ import android.net.wifi.IPnoScanResultsCallback;
 import android.net.wifi.IPrivilegedConfiguredNetworksListener;
 import android.net.wifi.IRestrictAutoJoinToSubIdCallback;
 import android.net.wifi.IScanResultsCallback;
+import android.net.wifi.ISignalPollCallback;
 import android.net.wifi.ISoftApCallback;
 import android.net.wifi.IStringListener;
 import android.net.wifi.ISubsystemRestartCallback;
@@ -53,11 +57,13 @@ import android.net.wifi.ITrafficStateCallback;
 import android.net.wifi.ITwtCallback;
 import android.net.wifi.ITwtCapabilitiesListener;
 import android.net.wifi.ITwtStatsListener;
+import android.net.wifi.ITxPacketCountersCallback;
 import android.net.wifi.IWifiBandsListener;
 import android.net.wifi.IWifiConnectedNetworkScorer;
 import android.net.wifi.IWifiLowLatencyLockListener;
 import android.net.wifi.IWifiNetworkSelectionConfigListener;
 import android.net.wifi.IWifiNetworkStateChangedListener;
+import android.net.wifi.IWifiScanResultInterceptor;
 import android.net.wifi.IWifiStateChangedListener;
 import android.net.wifi.IWifiVerboseLoggingStatusChangedListener;
 import android.net.wifi.MscsParams;
@@ -564,6 +570,8 @@ interface IWifiManager {
 
     void disallowCurrentSuggestedNetwork(in BlockingOption option, String packageName);
 
+    void disallowCurrentSuggestedNetworkAsPackage(in BlockingOption option, String packageName);
+
     void storeCapturedData(int triggerType, boolean isFullCapture, long triggerStartTimeMillis,
             long triggerStopTimeMillis, in IIntegerListener listener);
 
@@ -573,6 +581,8 @@ interface IWifiManager {
     boolean isUsdSubscriberSupported();
 
     boolean isUsdPublisherSupported();
+
+    void setScanMacRandomizationEnabled(boolean enabled);
 
     void queryPrivilegedConfiguredNetworks(
             in IPrivilegedConfiguredNetworksListener listener, in Bundle extras);
@@ -584,4 +594,11 @@ interface IWifiManager {
     void isOpenNetworkNotifierEnabled(in IBooleanListener listener);
 
     void getSupportedInterfaceNames(in IListListener listener);
+
+    void querySignalPoll(in ISignalPollCallback callback);
+
+    void queryTxPacketCounters(in ITxPacketCountersCallback callback);
+    void queryDeviceWiphyCapabilities(in IDeviceWiphyCapabilitiesCallback callback);
+    void registerScanResultInterceptor(in IWifiScanResultInterceptor interceptor);
+    void unregisterScanResultInterceptor(in IWifiScanResultInterceptor interceptor);
 }

@@ -99,6 +99,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
     private static final String TEST_POSITIVE_BUTTON_TEXT = "Yes";
     private static final String TEST_NEGATIVE_BUTTON_TEXT = "No";
     private static final String TEST_NEUTRAL_BUTTON_TEXT = "Maybe";
+    private static final String TEST_POSITIVE_BUTTON_ID = "test_positive_button_id";
     private static final String TEST_DEVICE_NAME = "TEST_DEVICE_NAME";
     private static final int TEST_P2P_TIMEOUT_MS = 15 * 60 * 1000;
     private static final String WIFI_DIALOG_APK_PKG_NAME = "WifiDialogApkPkgName";
@@ -108,6 +109,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
     @Mock FrameworkFacade mFrameworkFacade;
     @Mock Resources mResources;
     @Mock ActivityManager mActivityManager;
+    @Mock FocusedDisplayRepository mFocusedDisplayRepository;
     @Mock WifiInjector mWifiInjector;
     @Mock WifiDeviceStateChangeManager mWifiDeviceStateChangeManager;
     @Captor ArgumentCaptor<BroadcastReceiver> mBroadcastReceiverArgumentCaptor;
@@ -125,6 +127,9 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         when(mWifiContext.getResources()).thenReturn(mResources);
         when(mWifiInjector.getWifiDeviceStateChangeManager())
                 .thenReturn(mWifiDeviceStateChangeManager);
+        when(mWifiInjector.getFocusedDisplayRepository())
+                .thenReturn(mFocusedDisplayRepository);
+        when(mFocusedDisplayRepository.getFocusedDisplayId()).thenReturn(Display.DEFAULT_DISPLAY);
         doThrow(SecurityException.class).when(mWifiContext).startActivityAsUser(any(), any(),
                 any());
         mDialogManager = new WifiDialogManager(mWifiContext, mWifiThreadRunner, mFrameworkFacade,
@@ -239,7 +244,8 @@ public class WifiDialogManagerTest extends WifiBaseTest {
             @Nullable List<String> expectedListContents,
             @Nullable String expectedPositiveButtonText,
             @Nullable String expectedNegativeButtonText,
-            @Nullable String expectedNeutralButtonText) {
+            @Nullable String expectedNeutralButtonText,
+            @Nullable String expectedPositiveButtonId) {
         assertThat(launchIntent.getAction()).isEqualTo(WifiManager.ACTION_LAUNCH_DIALOG);
         ComponentName component = launchIntent.getComponent();
         assertThat(component.getPackageName()).isEqualTo(WIFI_DIALOG_APK_PKG_NAME);
@@ -274,6 +280,13 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         assertThat(launchIntent.hasExtra(WifiManager.EXTRA_DIALOG_NEUTRAL_BUTTON_TEXT)).isTrue();
         assertThat(launchIntent.getStringExtra(WifiManager.EXTRA_DIALOG_NEUTRAL_BUTTON_TEXT))
                 .isEqualTo(expectedNeutralButtonText);
+        if (expectedPositiveButtonId != null) {
+            assertThat(launchIntent.getStringExtra(WifiManager.EXTRA_DIALOG_POSITIVE_BUTTON_ID))
+                    .isEqualTo(expectedPositiveButtonId);
+        } else {
+            assertThat(launchIntent.hasExtra(WifiManager.EXTRA_DIALOG_POSITIVE_BUTTON_ID))
+                    .isFalse();
+        }
         return dialogId;
     }
 
@@ -289,6 +302,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
                 .setPositiveButtonText(TEST_POSITIVE_BUTTON_TEXT)
                 .setNegativeButtonText(TEST_NEGATIVE_BUTTON_TEXT)
                 .setNeutralButtonText(TEST_NEUTRAL_BUTTON_TEXT)
+                .setPositiveButtonId(TEST_POSITIVE_BUTTON_ID)
                 .setCallback(callback, callbackThreadRunner)
                 .build();
     }
@@ -309,7 +323,9 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         Intent intent = verifyStartActivityAsUser(1, mWifiContext);
         int dialogId = verifySimpleDialogLaunchIntent(intent, TEST_TITLE, TEST_MESSAGE,
                 TEST_LIST_LABELS, TEST_LIST_CONTENTS, TEST_POSITIVE_BUTTON_TEXT,
-                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT);
+                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT,
+                TEST_POSITIVE_BUTTON_ID);
+
         mDialogManager.replyToSimpleDialog(dialogId, WifiManager.DIALOG_REPLY_POSITIVE);
         dispatchMockWifiThreadRunner(callbackThreadRunner);
         verify(callback, times(1)).onPositiveButtonClicked();
@@ -331,7 +347,9 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         intent = verifyStartActivityAsUser(2, mWifiContext);
         dialogId = verifySimpleDialogLaunchIntent(intent, TEST_TITLE, TEST_MESSAGE,
                 TEST_LIST_LABELS, TEST_LIST_CONTENTS, TEST_POSITIVE_BUTTON_TEXT,
-                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT);
+                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT,
+                TEST_POSITIVE_BUTTON_ID);
+
         mDialogManager.replyToSimpleDialog(dialogId, WifiManager.DIALOG_REPLY_NEGATIVE);
         dispatchMockWifiThreadRunner(callbackThreadRunner);
         verify(callback, times(1)).onPositiveButtonClicked();
@@ -345,7 +363,9 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         intent = verifyStartActivityAsUser(3, mWifiContext);
         dialogId = verifySimpleDialogLaunchIntent(intent, TEST_TITLE, TEST_MESSAGE,
                 TEST_LIST_LABELS, TEST_LIST_CONTENTS, TEST_POSITIVE_BUTTON_TEXT,
-                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT);
+                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT,
+                TEST_POSITIVE_BUTTON_ID);
+
         mDialogManager.replyToSimpleDialog(dialogId, WifiManager.DIALOG_REPLY_NEUTRAL);
         dispatchMockWifiThreadRunner(callbackThreadRunner);
         verify(callback, times(1)).onPositiveButtonClicked();
@@ -359,7 +379,9 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         intent = verifyStartActivityAsUser(4, mWifiContext);
         dialogId = verifySimpleDialogLaunchIntent(intent, TEST_TITLE, TEST_MESSAGE,
                 TEST_LIST_LABELS, TEST_LIST_CONTENTS, TEST_POSITIVE_BUTTON_TEXT,
-                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT);
+                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT,
+                TEST_POSITIVE_BUTTON_ID);
+
         mDialogManager.replyToSimpleDialog(dialogId, WifiManager.DIALOG_REPLY_CANCELLED);
         dispatchMockWifiThreadRunner(callbackThreadRunner);
         verify(callback, times(1)).onPositiveButtonClicked();
@@ -385,7 +407,9 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         Intent intent = verifyStartActivityAsUser(1, mWifiContext);
         int dialogId = verifySimpleDialogLaunchIntent(intent, TEST_TITLE, TEST_MESSAGE,
                 TEST_LIST_LABELS, TEST_LIST_CONTENTS, TEST_POSITIVE_BUTTON_TEXT,
-                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT);
+                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT,
+                TEST_POSITIVE_BUTTON_ID);
+
         dismissDialogSynchronous(dialogHandle, mWifiThreadRunner);
         intent = verifyStartActivityAsUser(2, mWifiContext);
         verifyDismissIntent(intent);
@@ -406,12 +430,62 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         intent = verifyStartActivityAsUser(3, mWifiContext);
         dialogId = verifySimpleDialogLaunchIntent(intent, TEST_TITLE, TEST_MESSAGE,
                 TEST_LIST_LABELS, TEST_LIST_CONTENTS, TEST_POSITIVE_BUTTON_TEXT,
-                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT);
+                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT,
+                TEST_POSITIVE_BUTTON_ID);
+
 
         // Callback should receive replies to the corresponding dialogId now.
         mDialogManager.replyToSimpleDialog(dialogId, WifiManager.DIALOG_REPLY_POSITIVE);
         dispatchMockWifiThreadRunner(callbackThreadRunner);
         verify(callback, times(1)).onPositiveButtonClicked();
+    }
+
+    /**
+     * Verifies that launching a simple dialog will use the focused display ID.
+     */
+    @Test
+    public void testSimpleDialog_usesFocusedDisplay() {
+        Assume.assumeTrue(SdkLevel.isAtLeastT());
+        int testDisplayId = 2;
+        when(mFocusedDisplayRepository.getFocusedDisplayId()).thenReturn(testDisplayId);
+
+        DialogHandle dialogHandle = createTestSimpleDialog(null, null);
+        launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
+
+        verifyStartActivityAsUser(1, testDisplayId, mWifiContext);
+    }
+
+    /**
+     * Verifies that launching a P2P Invitation Received dialog will use the focused display ID.
+     */
+    @Test
+    public void testP2pInvitationReceivedDialog_usesFocusedDisplay() {
+        Assume.assumeTrue(SdkLevel.isAtLeastT());
+        int testDisplayId = 2;
+        when(mFocusedDisplayRepository.getFocusedDisplayId()).thenReturn(testDisplayId);
+
+        DialogHandle dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
+                TEST_DEVICE_NAME, false, false, null, null, TEST_P2P_TIMEOUT_MS,
+                null, null);
+        launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
+
+        verifyStartActivityAsUser(1, testDisplayId, mWifiContext);
+    }
+
+    /**
+     * Verifies that launching a P2P Invitation Sent dialog will use the focused display ID.
+     */
+    @Test
+    public void testP2pInvitationSentDialog_usesFocusedDisplay() {
+        Assume.assumeTrue(SdkLevel.isAtLeastT());
+        int testDisplayId = 2;
+        when(mFocusedDisplayRepository.getFocusedDisplayId()).thenReturn(testDisplayId);
+
+        DialogHandle dialogHandle = mDialogManager.createP2pInvitationSentDialog(
+                TEST_DEVICE_NAME, "1234", null);
+        launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
+
+        verifyStartActivityAsUser(1, testDisplayId, mWifiContext);
     }
 
     /**
@@ -430,7 +504,8 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         Intent intent = verifyStartActivityAsUser(1, mWifiContext);
         int dialogId1 = verifySimpleDialogLaunchIntent(intent, TEST_TITLE, TEST_MESSAGE,
                 TEST_LIST_LABELS, TEST_LIST_CONTENTS, TEST_POSITIVE_BUTTON_TEXT,
-                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT);
+                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT,
+                TEST_POSITIVE_BUTTON_ID);
 
         // Launch Dialog2
         SimpleDialogCallback callback2 = mock(SimpleDialogCallback.class);
@@ -439,7 +514,9 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         intent = verifyStartActivityAsUser(2, mWifiContext);
         int dialogId2 = verifySimpleDialogLaunchIntent(intent, TEST_TITLE, TEST_MESSAGE,
                 TEST_LIST_LABELS, TEST_LIST_CONTENTS, TEST_POSITIVE_BUTTON_TEXT,
-                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT);
+                TEST_NEGATIVE_BUTTON_TEXT, TEST_NEUTRAL_BUTTON_TEXT,
+                TEST_POSITIVE_BUTTON_ID);
+
 
         // callback1 notified
         mDialogManager.replyToSimpleDialog(dialogId1, WifiManager.DIALOG_REPLY_POSITIVE);
@@ -761,7 +838,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Accept without PIN
         DialogHandle dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, false, false, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY, callback, callbackThreadRunner);
+                callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         Intent intent = verifyStartActivityAsUser(1, mWifiContext);
         int dialogId = verifyP2pInvitationReceivedDialogLaunchIntent(intent,
@@ -777,7 +854,6 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Accept with PIN
         dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, true, false, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY,
                 callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         intent = verifyStartActivityAsUser(2, mWifiContext);
@@ -790,11 +866,8 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Accept with PIN but PIN was not requested
         dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, false, false, null, null, TEST_P2P_TIMEOUT_MS,
-                123, callback, callbackThreadRunner);
+                callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
-        if (SdkLevel.isAtLeastT()) {
-            verifyStartActivityAsUser(1, 123, mWifiContext);
-        }
         intent = verifyStartActivityAsUser(3, mWifiContext);
         dialogId = verifyP2pInvitationReceivedDialogLaunchIntent(intent,
                 TEST_DEVICE_NAME, false, false, null, null, TEST_P2P_TIMEOUT_MS);
@@ -805,7 +878,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Accept without PIN but PIN was requested
         dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, true, false, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY, callback, callbackThreadRunner);
+                callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         intent = verifyStartActivityAsUser(4, mWifiContext);
         dialogId = verifyP2pInvitationReceivedDialogLaunchIntent(intent,
@@ -817,7 +890,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Decline without PIN
         dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, false, false, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY, callback, callbackThreadRunner);
+                callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         intent = verifyStartActivityAsUser(5, mWifiContext);
         dialogId = verifyP2pInvitationReceivedDialogLaunchIntent(intent,
@@ -829,7 +902,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Decline with PIN
         dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, true, false, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY, callback, callbackThreadRunner);
+                callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         intent = verifyStartActivityAsUser(6, mWifiContext);
         dialogId = verifyP2pInvitationReceivedDialogLaunchIntent(intent,
@@ -841,7 +914,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Decline with PIN but PIN was not requested
         dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, false, false, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY, callback, callbackThreadRunner);
+                callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         intent = verifyStartActivityAsUser(7, mWifiContext);
         dialogId = verifyP2pInvitationReceivedDialogLaunchIntent(intent,
@@ -853,7 +926,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Decline without PIN but PIN was requested
         dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, true, false, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY, callback, callbackThreadRunner);
+                callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         intent = verifyStartActivityAsUser(8, mWifiContext);
         dialogId = verifyP2pInvitationReceivedDialogLaunchIntent(intent,
@@ -865,7 +938,6 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Accept with Password
         dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, false, true, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY,
                 callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         intent = verifyStartActivityAsUser(9, mWifiContext);
@@ -878,7 +950,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Decline without password but password was requested
         dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, false, true, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY, callback, callbackThreadRunner);
+                callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         intent = verifyStartActivityAsUser(10, mWifiContext);
         dialogId = verifyP2pInvitationReceivedDialogLaunchIntent(intent,
@@ -890,7 +962,6 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Accept with Password Display
         dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, false, false, null, "password", TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY,
                 callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         intent = verifyStartActivityAsUser(11, mWifiContext);
@@ -903,7 +974,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Decline with Password Display
         dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, false, false, null, "password", TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY, callback, callbackThreadRunner);
+                callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         intent = verifyStartActivityAsUser(12, mWifiContext);
         dialogId = verifyP2pInvitationReceivedDialogLaunchIntent(intent,
@@ -927,7 +998,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Launch and dismiss dialog.
         DialogHandle dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, false, false, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY, callback, callbackThreadRunner);
+                callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         Intent intent = verifyStartActivityAsUser(1, mWifiContext);
         int dialogId = verifyP2pInvitationReceivedDialogLaunchIntent(intent,
@@ -949,7 +1020,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         // Launch dialog again
         dialogHandle = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, false, false, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY, callback, callbackThreadRunner);
+                callback, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         intent = verifyStartActivityAsUser(3, mWifiContext);
         dialogId = verifyP2pInvitationReceivedDialogLaunchIntent(intent,
@@ -974,7 +1045,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
         WifiThreadRunner callbackThreadRunner = mock(WifiThreadRunner.class);
         DialogHandle dialogHandle1 = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, false, false, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY, callback1, callbackThreadRunner);
+                callback1, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle1, mWifiThreadRunner);
         Intent intent1 = verifyStartActivityAsUser(1, mWifiContext);
         int dialogId1 = verifyP2pInvitationReceivedDialogLaunchIntent(intent1,
@@ -985,7 +1056,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
                 mock(P2pInvitationReceivedDialogCallback.class);
         DialogHandle dialogHandle2 = mDialogManager.createP2pInvitationReceivedDialog(
                 TEST_DEVICE_NAME, false, false, null, null, TEST_P2P_TIMEOUT_MS,
-                Display.DEFAULT_DISPLAY, callback2, callbackThreadRunner);
+                callback2, callbackThreadRunner);
         launchDialogSynchronous(dialogHandle2, mWifiThreadRunner);
         Intent intent2 = verifyStartActivityAsUser(2, mWifiContext);
         int dialogId2 = verifyP2pInvitationReceivedDialogLaunchIntent(intent2,
@@ -1044,7 +1115,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
     public void testP2pInvitationSentDialog_launchAndDismiss_dismissesDialog() {
         // Launch and dismiss dialog.
         DialogHandle dialogHandle = mDialogManager.createP2pInvitationSentDialog(
-                TEST_DEVICE_NAME, "1234", null, Display.DEFAULT_DISPLAY);
+                TEST_DEVICE_NAME, "1234", null);
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         verifyP2pInvitationSentDialogLaunchIntent(verifyStartActivityAsUser(1, mWifiContext),
                 TEST_DEVICE_NAME, "1234", null);
@@ -1054,7 +1125,7 @@ public class WifiDialogManagerTest extends WifiBaseTest {
 
         // Launch and dismiss dialog.
         dialogHandle = mDialogManager.createP2pInvitationSentDialog(
-                TEST_DEVICE_NAME, null, "password", Display.DEFAULT_DISPLAY);
+                TEST_DEVICE_NAME, null, "password");
         launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
         verifyP2pInvitationSentDialogLaunchIntent(verifyStartActivityAsUser(3, mWifiContext),
                 TEST_DEVICE_NAME, null, "password");
@@ -1081,6 +1152,85 @@ public class WifiDialogManagerTest extends WifiBaseTest {
             verify(mWifiContext).registerReceiverForAllUsers(any(BroadcastReceiver.class),
                     any(IntentFilter.class), eq(null), eq(null));
         }
+    }
+
+    @Test
+    public void testAwarePairingKeypadPinDialog_launchAndDismiss() {
+        DialogHandle dialogHandle = mDialogManager.createAwarePairingKeypadPinDialog(
+                1, 2, 3, 4, "alias", "peerAlias");
+        launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
+        Intent intent = verifyStartActivityAsUser(1, mWifiContext);
+        assertThat(intent.getAction()).isEqualTo(WifiManager.ACTION_LAUNCH_DIALOG);
+        assertThat(intent.getIntExtra(WifiManager.EXTRA_DIALOG_TYPE,
+                       WifiManager.DIALOG_TYPE_UNKNOWN))
+                .isEqualTo(WifiManager.DIALOG_TYPE_AWARE_PAIRING_KEYPAD_PIN);
+        assertThat(intent.getIntExtra(WifiManager.EXTRA_AWARE_CLIENT_ID, 0)).isEqualTo(1);
+        assertThat(intent.getIntExtra(WifiManager.EXTRA_AWARE_SESSION_ID, 0)).isEqualTo(2);
+        assertThat(intent.getIntExtra(WifiManager.EXTRA_AWARE_PEER_ID, 0)).isEqualTo(3);
+        assertThat(intent.getIntExtra(WifiManager.EXTRA_AWARE_CIPHER_SUITE, 0)).isEqualTo(4);
+        assertThat(intent.getStringExtra(WifiManager.EXTRA_AWARE_PAIRING_ALIAS)).isEqualTo("alias");
+        assertThat(intent.getStringExtra(WifiManager.EXTRA_AWARE_PEER_PAIRING_ALIAS))
+                .isEqualTo("peerAlias");
+
+        dismissDialogSynchronous(dialogHandle, mWifiThreadRunner);
+        verifyDismissIntent(verifyStartActivityAsUser(2, mWifiContext));
+    }
+
+    @Test
+    public void testAwarePairingKeypadPassphraseDialog_launchAndDismiss() {
+        DialogHandle dialogHandle = mDialogManager.createAwarePairingKeypadPassphraseDialog(
+                1, 2, 3, 4, "alias", "peerAlias");
+        launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
+        Intent intent = verifyStartActivityAsUser(1, mWifiContext);
+        assertThat(intent.getAction()).isEqualTo(WifiManager.ACTION_LAUNCH_DIALOG);
+        assertThat(intent.getIntExtra(WifiManager.EXTRA_DIALOG_TYPE,
+                       WifiManager.DIALOG_TYPE_UNKNOWN))
+                .isEqualTo(WifiManager.DIALOG_TYPE_AWARE_PAIRING_KEYPAD_PASSPHRASE);
+        assertThat(intent.getIntExtra(WifiManager.EXTRA_AWARE_CLIENT_ID, 0)).isEqualTo(1);
+        assertThat(intent.getIntExtra(WifiManager.EXTRA_AWARE_SESSION_ID, 0)).isEqualTo(2);
+        assertThat(intent.getIntExtra(WifiManager.EXTRA_AWARE_PEER_ID, 0)).isEqualTo(3);
+        assertThat(intent.getIntExtra(WifiManager.EXTRA_AWARE_CIPHER_SUITE, 0)).isEqualTo(4);
+        assertThat(intent.getStringExtra(WifiManager.EXTRA_AWARE_PAIRING_ALIAS)).isEqualTo("alias");
+        assertThat(intent.getStringExtra(WifiManager.EXTRA_AWARE_PEER_PAIRING_ALIAS))
+                .isEqualTo("peerAlias");
+
+        dismissDialogSynchronous(dialogHandle, mWifiThreadRunner);
+        verifyDismissIntent(verifyStartActivityAsUser(2, mWifiContext));
+    }
+
+    @Test
+    public void testAwarePairingDisplayDialog_launchAndDismiss() {
+        DialogHandle dialogHandle = mDialogManager.createAwarePairingDisplayDialog(
+                "123456", "peerAlias");
+        launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
+        Intent intent = verifyStartActivityAsUser(1, mWifiContext);
+        assertThat(intent.getAction()).isEqualTo(WifiManager.ACTION_LAUNCH_DIALOG);
+        assertThat(intent.getIntExtra(WifiManager.EXTRA_DIALOG_TYPE,
+                       WifiManager.DIALOG_TYPE_UNKNOWN))
+                .isEqualTo(WifiManager.DIALOG_TYPE_AWARE_PAIRING_DISPLAY);
+        assertThat(intent.getStringExtra(WifiManager.EXTRA_AWARE_DISPLAY_PIN)).isEqualTo("123456");
+        assertThat(intent.getStringExtra(WifiManager.EXTRA_AWARE_PEER_PAIRING_ALIAS))
+                .isEqualTo("peerAlias");
+
+        dismissDialogSynchronous(dialogHandle, mWifiThreadRunner);
+        verifyDismissIntent(verifyStartActivityAsUser(2, mWifiContext));
+    }
+
+    @Test
+    public void testAwarePairingDisplayDialog_launchAndDismiss_nullPeerAlias() {
+        DialogHandle dialogHandle = mDialogManager.createAwarePairingDisplayDialog(
+                "123456", null);
+        launchDialogSynchronous(dialogHandle, mWifiThreadRunner);
+        Intent intent = verifyStartActivityAsUser(1, mWifiContext);
+        assertThat(intent.getAction()).isEqualTo(WifiManager.ACTION_LAUNCH_DIALOG);
+        assertThat(intent.getIntExtra(WifiManager.EXTRA_DIALOG_TYPE,
+                       WifiManager.DIALOG_TYPE_UNKNOWN))
+                .isEqualTo(WifiManager.DIALOG_TYPE_AWARE_PAIRING_DISPLAY);
+        assertThat(intent.getStringExtra(WifiManager.EXTRA_AWARE_DISPLAY_PIN)).isEqualTo("123456");
+        assertThat(intent.getStringExtra(WifiManager.EXTRA_AWARE_PEER_PAIRING_ALIAS)).isNull();
+
+        dismissDialogSynchronous(dialogHandle, mWifiThreadRunner);
+        verifyDismissIntent(verifyStartActivityAsUser(2, mWifiContext));
     }
 }
 

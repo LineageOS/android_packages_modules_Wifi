@@ -37,8 +37,10 @@ java_aconfig_library {
         "com.android.uwb",
     ],
     visibility: [
+        "//frameworks/base/packages/SystemUI:__subpackages__",
         "//frameworks/opt/net/wifi/libs/WifiTrackerLib:__subpackages__",
         "//packages/modules/Wifi:__subpackages__",
+        "//cts/tests/devicepolicy",
         "//cts/tests/tests/wifi:__subpackages__",
         "//cts/tests/tests/security",
         "//packages/modules/Uwb/ranging:__subpackages__",
@@ -65,4 +67,19 @@ cc_aconfig_library {
     name: "wifi_aconfig_flags_c_lib",
     aconfig_declarations: "wifi_aconfig_flags",
     vendor_available: true,
+}
+
+aconfig_declarations_group {
+    name: "wifi-flags-group",
+    java_aconfig_libraries: [
+        "wifi_aconfig_flags_lib",
+    ],
+}
+
+python_library_host {
+    name: "wifi-flags-py-lib",
+    device_common_data: [
+        ":wifi-flags-group{.combined_proto}",
+    ],
+    visibility: ["//packages/modules/Wifi:__subpackages__"],
 }

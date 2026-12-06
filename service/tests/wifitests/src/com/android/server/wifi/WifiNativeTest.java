@@ -53,6 +53,7 @@ import android.net.MacAddress;
 import android.net.wifi.CoexUnsafeChannel;
 import android.net.wifi.ScanResult;
 import android.net.wifi.SoftApConfiguration;
+import android.net.wifi.TxPacketCounters;
 import android.net.wifi.WifiAvailableChannel;
 import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiContext;
@@ -60,6 +61,7 @@ import android.net.wifi.WifiManager;
 import android.net.wifi.WifiMigration;
 import android.net.wifi.WifiScanner;
 import android.net.wifi.WifiScanner.ScanData;
+import android.net.wifi.WifiSignalPollResults;
 import android.net.wifi.WifiSsid;
 import android.net.wifi.nl80211.WifiNl80211Manager;
 import android.os.Bundle;
@@ -94,6 +96,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.mockito.MockitoSession;
+import org.mockito.invocation.InvocationOnMock;
 import org.mockito.quality.Strictness;
 import org.mockito.stubbing.Answer;
 
@@ -989,11 +992,11 @@ public class WifiNativeTest extends WifiBaseTest {
         when(mStaIfaceHal.getSignalPollResults(WIFI_IFACE_NAME)).thenReturn(null);
 
         WifiSignalPollResults pollResults = mWifiNative.signalPoll(WIFI_IFACE_NAME);
-        assertEquals(SIGNAL_POLL_RESULT.currentRssiDbm, pollResults.getRssi());
-        assertEquals(SIGNAL_POLL_RESULT.txBitrateMbps, pollResults.getTxLinkSpeed());
+        assertEquals(SIGNAL_POLL_RESULT.currentRssiDbm, pollResults.getRssiDbm());
+        assertEquals(SIGNAL_POLL_RESULT.txBitrateMbps, pollResults.getTxLinkSpeedMbps());
         assertEquals(SIGNAL_POLL_RESULT.associationFrequencyMHz,
-                pollResults.getFrequency());
-        assertEquals(SIGNAL_POLL_RESULT.rxBitrateMbps, pollResults.getRxLinkSpeed());
+                pollResults.getFrequencyMhz());
+        assertEquals(SIGNAL_POLL_RESULT.rxBitrateMbps, pollResults.getRxLinkSpeedMbps());
 
         verify(mNl80211Native).signalPoll(WIFI_IFACE_NAME);
     }
@@ -1055,8 +1058,17 @@ public class WifiNativeTest extends WifiBaseTest {
 
         ArgumentCaptor<Nl80211Native.PnoScanRequestCallback> captor =
                 ArgumentCaptor.forClass(Nl80211Native.PnoScanRequestCallback.class);
+        ArgumentCaptor<java.util.concurrent.Executor> executorCaptor =
+                ArgumentCaptor.forClass(java.util.concurrent.Executor.class);
         verify(mNl80211Native).startPnoScan(eq(WIFI_IFACE_NAME),
-                eq(TEST_PNO_SETTINGS.toNl80211NativePnoSettings()), any(), captor.capture());
+                eq(TEST_PNO_SETTINGS.toNl80211NativePnoSettings()), executorCaptor.capture(),
+                captor.capture());
+
+        // Verify the Executor executes tasks by posting to mHandler
+        Runnable runnable = mock(Runnable.class);
+        executorCaptor.getValue().execute(runnable);
+        verify(mHandler).post(runnable);
+
         captor.getValue().onPnoRequestSucceeded();
         verify(mWifiMetrics).incrementPnoScanStartAttemptCount();
     }
@@ -1070,8 +1082,17 @@ public class WifiNativeTest extends WifiBaseTest {
 
         ArgumentCaptor<Nl80211Native.PnoScanRequestCallback> captor =
                 ArgumentCaptor.forClass(Nl80211Native.PnoScanRequestCallback.class);
+        ArgumentCaptor<java.util.concurrent.Executor> executorCaptor =
+                ArgumentCaptor.forClass(java.util.concurrent.Executor.class);
         verify(mNl80211Native).startPnoScan(eq(WIFI_IFACE_NAME),
-                eq(TEST_PNO_SETTINGS.toNl80211NativePnoSettings()), any(), captor.capture());
+                eq(TEST_PNO_SETTINGS.toNl80211NativePnoSettings()), executorCaptor.capture(),
+                captor.capture());
+
+        // Verify the Executor executes tasks by posting to mHandler
+        Runnable runnable = mock(Runnable.class);
+        executorCaptor.getValue().execute(runnable);
+        verify(mHandler).post(runnable);
+
         captor.getValue().onPnoRequestFailed();
         ExtendedMockito.verify(() -> WifiStatsLog.write(WifiStatsLog.PNO_SCAN_STOPPED,
                 WifiStatsLog.PNO_SCAN_STOPPED__STOP_REASON__SCAN_FAILED,
@@ -1224,9 +1245,51 @@ public class WifiNativeTest extends WifiBaseTest {
      */
     @Test
     public void testStaSetMacAddress() throws Exception {
-        mWifiNative.setStaMacAddress(WIFI_IFACE_NAME, TEST_MAC_ADDRESS);
-        verify(mStaIfaceHal).disconnect(WIFI_IFACE_NAME);
-        verify(mWifiVendorHal).setStaMacAddress(WIFI_IFACE_NAME, TEST_MAC_ADDRESS);
+        // Setup mock to verify lock behavior
+        final boolean[] scanBlockedDuringSetMac = {false};
+        when(mWifiVendorHal.setStaMacAddress(anyString(), any())).thenAnswer(new Answer<Boolean>() {
+            @Override
+            public Boolean answer(InvocationOnMock invocation) throws Throwable {
+                // Try to trigger a scan while setStaMacAddress is executing.
+                // It should be blocked and return REASON_UNSPECIFIED.
+                int scanResult = mWifiNative.scan(
+                        WIFI_IFACE_NAME, WifiScanner.SCAN_TYPE_HIGH_ACCURACY,
+                        null, new ArrayList<>(), false, null);
+                if (scanResult == WifiScanner.REASON_UNSPECIFIED) {
+                    scanBlockedDuringSetMac[0] = true;
+                }
+                return true;
+            }
+        });
+
+        // Mock scan to succeed when not locked
+        when(mNl80211Native.startScan(any(), anyInt(), any(), any(), any())).thenReturn(0);
+        when(mNl80211Native.startScanPreU(any(), anyInt(), any(), any(), any())).thenReturn(true);
+
+        // Verify scan works before we call setStaMacAddress
+        int scanResultBefore = mWifiNative.scan(
+                WIFI_IFACE_NAME, WifiScanner.SCAN_TYPE_HIGH_ACCURACY,
+                null, new ArrayList<>(), false, null);
+        assertEquals(WifiScanner.REASON_SUCCEEDED, scanResultBefore);
+
+        // Call the method under test
+        assertTrue(mWifiNative.setStaMacAddress(WIFI_IFACE_NAME, TEST_MAC_ADDRESS));
+
+        // Verify scan works again after setStaMacAddress returns
+        int scanResultAfter = mWifiNative.scan(
+                WIFI_IFACE_NAME, WifiScanner.SCAN_TYPE_HIGH_ACCURACY,
+                null, new ArrayList<>(), false, null);
+        assertEquals(WifiScanner.REASON_SUCCEEDED, scanResultAfter);
+
+        // Verify the locking actually happened
+        assertTrue("Scan should have been blocked during setStaMacAddress",
+                scanBlockedDuringSetMac[0]);
+
+        // Verify call order: disconnect -> abortScan -> setStaMacAddress
+        InOrder inOrder = inOrder(mStaIfaceHal, mNl80211Native, mWifiVendorHal);
+        inOrder.verify(mStaIfaceHal).disconnect(WIFI_IFACE_NAME);
+        inOrder.verify(mNl80211Native).abortScan(WIFI_IFACE_NAME);
+        inOrder.verify(mWifiVendorHal).setStaMacAddress(WIFI_IFACE_NAME, TEST_MAC_ADDRESS);
     }
 
     /**
@@ -2201,6 +2264,20 @@ public class WifiNativeTest extends WifiBaseTest {
     }
 
     /**
+     * Verify that WifiNative.getTxPacketCounters delegates to Nl80211Native.
+     */
+    @Test
+    public void testGetTxPacketCountersDelegation() {
+        TxPacketCounters expectedCounters = new TxPacketCounters(100, 5);
+        when(mNl80211Native.getTxPacketCounters(WIFI_IFACE_NAME)).thenReturn(expectedCounters);
+
+        TxPacketCounters actualCounters = mWifiNative.getTxPacketCounters(WIFI_IFACE_NAME);
+
+        assertEquals(expectedCounters, actualCounters);
+        verify(mNl80211Native).getTxPacketCounters(WIFI_IFACE_NAME);
+    }
+
+    /**
      * Test that we can call {@link WifiNative#dump(PrintWriter)}
      */
     @Test
@@ -2210,5 +2287,19 @@ public class WifiNativeTest extends WifiBaseTest {
         verify(pw, atLeastOnce()).println(anyString());
         verify(mHostapdHal).dump(any());
         verify(mStaIfaceHal).dump(any());
+    }
+
+    @Test
+    public void testSetBeaconMissTimeoutSeconds() {
+        when(mNl80211Native.setBeaconMissTimeoutSeconds(WIFI_IFACE_NAME, 6)).thenReturn(true);
+        assertTrue(mWifiNative.setBeaconMissTimeoutSeconds(WIFI_IFACE_NAME, 6));
+        verify(mNl80211Native).setBeaconMissTimeoutSeconds(WIFI_IFACE_NAME, 6);
+    }
+
+    @Test
+    public void testGetBeaconMissTimeoutSeconds() {
+        when(mNl80211Native.getBeaconMissTimeoutSeconds(WIFI_IFACE_NAME)).thenReturn(6);
+        assertEquals(6, mWifiNative.getBeaconMissTimeoutSeconds(WIFI_IFACE_NAME));
+        verify(mNl80211Native).getBeaconMissTimeoutSeconds(WIFI_IFACE_NAME);
     }
 }

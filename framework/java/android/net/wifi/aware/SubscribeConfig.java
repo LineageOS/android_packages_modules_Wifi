@@ -21,6 +21,7 @@ import static android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION;
 import static com.android.ranging.flags.Flags.FLAG_RANGING_RTT_ENABLED;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
@@ -47,6 +48,7 @@ import com.android.wifi.flags.Flags;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -60,7 +62,8 @@ import java.util.Objects;
  * {@link SubscribeDiscoverySession#updateSubscribe(SubscribeConfig)}.
  */
 public final class SubscribeConfig implements Parcelable {
-    /** @hide */
+
+    @Hide
     @IntDef({
             SUBSCRIBE_TYPE_PASSIVE, SUBSCRIBE_TYPE_ACTIVE })
     @Retention(RetentionPolicy.SOURCE)
@@ -89,9 +92,8 @@ public final class SubscribeConfig implements Parcelable {
     /**
      * Ranging Interval's are in binary Time Unit (TU). As per IEEE 802.11-1999 1 TU equals
      * 1024 microseconds.
-     *
-     * @hide
      */
+    @Hide
     @IntDef({
             PERIODIC_RANGING_INTERVAL_NONE, PERIODIC_RANGING_INTERVAL_128TU,
             PERIODIC_RANGING_INTERVAL_256TU, PERIODIC_RANGING_INTERVAL_512TU,
@@ -103,8 +105,6 @@ public final class SubscribeConfig implements Parcelable {
 
     /**
      * Ranging is not repeated
-     *
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -112,8 +112,6 @@ public final class SubscribeConfig implements Parcelable {
 
     /**
      * Ranging interval is 128TU [= (128 * 1024) / 1000 = 131.072 ms]
-     *
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -121,8 +119,6 @@ public final class SubscribeConfig implements Parcelable {
 
     /**
      * Ranging interval is 256TU [= (256 * 1024) / 1000 = 262.144 ms]
-     *
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -130,8 +126,6 @@ public final class SubscribeConfig implements Parcelable {
 
     /**
      * Ranging interval is 512TU [= (512 * 1024) / 1000 = 524.288 ms]
-     *
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -139,8 +133,6 @@ public final class SubscribeConfig implements Parcelable {
 
     /**
      * Ranging interval is 1024TU [= (1024 * 1024) / 1000 = 1048.576 ms]
-     *
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -148,8 +140,6 @@ public final class SubscribeConfig implements Parcelable {
 
     /**
      * Ranging interval is 2048TU [= (2048 * 1024) / 1000 = 2097.152 ms]
-     *
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -157,8 +147,6 @@ public final class SubscribeConfig implements Parcelable {
 
     /**
      * Ranging interval is 4096TU [= (4096 * 1024) / 1000 = 4194.304 ms]
-     *
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -166,41 +154,39 @@ public final class SubscribeConfig implements Parcelable {
 
     /**
      * Ranging interval is 8192TU [= (8192 * 1024) / 1000 = 8388.608 ms]
-     *
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
     public static final int PERIODIC_RANGING_INTERVAL_8192TU = 8192;
 
-    /** @hide */
+    @Hide
     public final byte[] mServiceName;
 
-    /** @hide */
+    @Hide
     public final byte[] mServiceSpecificInfo;
 
-    /** @hide */
+    @Hide
     public final byte[] mMatchFilter;
 
-    /** @hide */
+    @Hide
     public final int mSubscribeType;
 
-    /** @hide */
+    @Hide
     public final int mTtlSec;
 
-    /** @hide */
+    @Hide
     public final boolean mEnableTerminateNotification;
 
-    /** @hide */
+    @Hide
     public final boolean mEgressDistanceMmSet;
 
-    /** @hide */
+    @Hide
     public final int mEgressDistanceMm;
 
-    /** @hide */
+    @Hide
     public final boolean mIngressDistanceMmSet;
 
-    /** @hide */
+    @Hide
     public final int mIngressDistanceMm;
 
     private final boolean mEnableInstantMode;
@@ -211,32 +197,33 @@ public final class SubscribeConfig implements Parcelable {
 
     private final boolean mIsSuspendable;
     private final List<OuiKeyedData> mVendorData;
+    private final boolean mOffloadPairingEnabled;
 
-    /** @hide */
+    @Hide
     public final int mPeriodicRangingInterval;
 
-    /** @hide */
+    @Hide
     public final boolean mPeriodicRangingEnabled;
 
-    /** @hide */
+    @Hide
     public final int mRttBurstSize;
 
-    /** @hide */
+    @Hide
     public final int mFrequencyMhz;
 
-    /** @hide */
+    @Hide
     public final int mCenterFrequency0Mhz;
 
-    /** @hide */
+    @Hide
     public final int mCenterFrequency1Mhz;
 
-    /** @hide */
+    @Hide
     public final int mPreamble;
 
-    /** @hide */
+    @Hide
     public final int mChannelWidth;
 
-    /** @hide */
+    @Hide
     public SubscribeConfig(byte[] serviceName, byte[] serviceSpecificInfo, byte[] matchFilter,
             int subscribeType, int ttlSec, boolean enableTerminateNotification,
             boolean egressDistanceMmSet, int egressDistanceMm, boolean ingressDistanceMmSet,
@@ -245,7 +232,7 @@ public final class SubscribeConfig implements Parcelable {
             @NonNull List<OuiKeyedData> vendorData, int rangingInterval,
             boolean enablePeriodicRanging, int rttBurstSize, int frequencyMhz,
             int centerFrequency0Mhz, int centerFrequency1Mhz, int preamble,
-            int channelWidth) {
+            int channelWidth, boolean offloadPairingEnabled) {
         mServiceName = serviceName;
         mServiceSpecificInfo = serviceSpecificInfo;
         mMatchFilter = matchFilter;
@@ -269,6 +256,7 @@ public final class SubscribeConfig implements Parcelable {
         mCenterFrequency1Mhz = centerFrequency1Mhz;
         mPreamble = preamble;
         mChannelWidth = channelWidth;
+        mOffloadPairingEnabled = offloadPairingEnabled;
     }
 
     @Override
@@ -292,7 +280,8 @@ public final class SubscribeConfig implements Parcelable {
                 + ", mBand=" + mBand
                 + ", mPairingConfig" + mPairingConfig
                 + ", mIsSuspendable=" + mIsSuspendable
-                + ", mVendorData=" + mVendorData + "]"
+                + ", mVendorData=" + mVendorData
+                + ", mOffloadPairingEnabled=" + mOffloadPairingEnabled + "]"
                 + ", mPeriodicRangingInterval" + mPeriodicRangingInterval
                 + ", mPeriodicRangingEnabled" + mPeriodicRangingEnabled
                 + ", mRttBurstSize" + mRttBurstSize
@@ -333,6 +322,7 @@ public final class SubscribeConfig implements Parcelable {
         dest.writeInt(mCenterFrequency1Mhz);
         dest.writeInt(mPreamble);
         dest.writeInt(mChannelWidth);
+        dest.writeBoolean(mOffloadPairingEnabled);
     }
 
     @NonNull
@@ -368,12 +358,14 @@ public final class SubscribeConfig implements Parcelable {
             int centerFrequency1Mhz = in.readInt();
             int preamble = in.readInt();
             int channelWidth = in.readInt();
+            boolean offloadPairingEnabled = in.readBoolean();
 
             return new SubscribeConfig(serviceName, ssi, matchFilter, subscribeType, ttlSec,
                     enableTerminateNotification, egressDistanceMmSet, egressDistanceMm,
                     ingressDistanceMmSet, ingressDistanceMm, enableInstantMode, band, pairingConfig,
                     isSuspendable, vendorData, rangingInterval, enablePeriodicRanging, burstSize,
-                    frequencyMhz, centerFrequency0Mhz, centerFrequency1Mhz, preamble, channelWidth);
+                    frequencyMhz, centerFrequency0Mhz, centerFrequency1Mhz, preamble, channelWidth,
+                    offloadPairingEnabled);
         }
     };
 
@@ -405,7 +397,8 @@ public final class SubscribeConfig implements Parcelable {
                 && mCenterFrequency0Mhz == lhs.mCenterFrequency0Mhz
                 && mCenterFrequency1Mhz == lhs.mCenterFrequency1Mhz
                 && mPreamble == lhs.mPreamble
-                && mChannelWidth == lhs.mChannelWidth)) {
+                && mChannelWidth == lhs.mChannelWidth
+                && mOffloadPairingEnabled == lhs.mOffloadPairingEnabled)) {
             return false;
         }
 
@@ -430,7 +423,7 @@ public final class SubscribeConfig implements Parcelable {
                 mSubscribeType, mTtlSec, mEnableTerminateNotification, mEgressDistanceMmSet,
                 mIngressDistanceMmSet, mEnableInstantMode, mBand,  mIsSuspendable, mVendorData,
                 mPeriodicRangingEnabled, mRttBurstSize, mFrequencyMhz, mCenterFrequency0Mhz,
-                mCenterFrequency1Mhz, mPreamble, mChannelWidth);
+                mCenterFrequency1Mhz, mPreamble, mChannelWidth, mOffloadPairingEnabled);
 
         if (mEgressDistanceMmSet) {
             result = Objects.hash(result, mEgressDistanceMm);
@@ -448,9 +441,8 @@ public final class SubscribeConfig implements Parcelable {
     /**
      * Verifies that the contents of the SubscribeConfig are valid. Otherwise
      * throws an IllegalArgumentException.
-     *
-     * @hide
      */
+    @Hide
     public void assertValid(Characteristics characteristics, boolean rttSupported)
             throws IllegalArgumentException {
         WifiAwareUtils.validateServiceName(mServiceName);
@@ -495,7 +487,8 @@ public final class SubscribeConfig implements Parcelable {
             if (mIsSuspendable && !characteristics.isSuspensionSupported()) {
                 throw new IllegalArgumentException("Aware Suspension is not supported");
             }
-            if (mPairingConfig != null && !characteristics.isAwarePairingSupported()) {
+            if ((mPairingConfig != null || mOffloadPairingEnabled)
+                    && !characteristics.isAwarePairingSupported()) {
                 throw new IllegalArgumentException("Aware Pairing is not supported");
             }
         }
@@ -565,6 +558,7 @@ public final class SubscribeConfig implements Parcelable {
 
     /**
      * Get the Aware Pairing config for this subscribe session
+     *
      * @see Builder#setPairingConfig(AwarePairingConfig)
      * @return A {@link AwarePairingConfig} specified in this config.
      */
@@ -574,10 +568,32 @@ public final class SubscribeConfig implements Parcelable {
     }
 
     /**
+     * Get whether framework offloaded pairing is enabled for this subscribe config.
+     *
+     * <p>If this is enabled, the wifi framework will attempt to perform Wi-Fi Aware pairing
+     * automatically before starting the NAN datapath. When pairing happens for the first time, user
+     * authorization may be required (such as entering a pincode or password on the system UI).
+     *
+     * <p>As a result, apps are highly recommended to increase their connection timeout to at least
+     * 30 seconds when starting a datapath with this field enabled. Additionally, if the app is
+     * using framework offloaded pairing, the framework will override the {@link AwarePairingConfig}
+     * with a framework managed configuration.
+     *
+     * @return true if framework offloaded pairing is enabled, false otherwise.
+     */
+    @FlaggedApi(Flags.FLAG_AWARE_AUTO_PAIRING)
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    public boolean isFrameworkOffloadedPairingEnabled() {
+        if (!SdkLevel.isAtLeastU()) {
+            throw new UnsupportedOperationException();
+        }
+        return mOffloadPairingEnabled;
+    }
+
+    /**
      * Check if suspension is supported for this subscribe session.
      * @see Builder#setSuspendable(boolean)
      * @return true for supported, false otherwise.
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     @SystemApi
@@ -593,7 +609,6 @@ public final class SubscribeConfig implements Parcelable {
      * Builder#setVendorData(List)}
      *
      * @return Vendor configuration data, or empty list if it does not exist.
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     @FlaggedApi(Flags.FLAG_ANDROID_V_WIFI_API)
@@ -640,7 +655,6 @@ public final class SubscribeConfig implements Parcelable {
      * Check if periodic range reporting is enabled for subscribe session
      * @see Builder#setPeriodicRangingEnabled(boolean)
      * @return true for enabled, false otherwise.
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -652,7 +666,6 @@ public final class SubscribeConfig implements Parcelable {
      * Get periodic range reporting interval for subscribe session
      * @see Builder#setPeriodicRangingInterval(int)
      * @return interval of reporting.
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -664,7 +677,6 @@ public final class SubscribeConfig implements Parcelable {
      * Get the RTT burst size used to determine the average range.
      * @see Builder#setRttBurstSize(int)
      * @return the RTT burst size.
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -676,7 +688,6 @@ public final class SubscribeConfig implements Parcelable {
      * Get the frequency in MHz of the Wi-Fi channel
      * @see Builder#setFrequencyMhz(int)
      * @return frequency in MHz.
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -689,7 +700,6 @@ public final class SubscribeConfig implements Parcelable {
      * Get the center frequency in MHz of the first channel segment
      * @see Builder#setCenterFreq0Mhz(int)
      * @return the center frequency in MHz of the first channel segment.
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -702,7 +712,6 @@ public final class SubscribeConfig implements Parcelable {
      * Get the center frequency in MHz of the second channel segment (if used)
      * @see Builder#setCenterFreq1Mhz(int)
      * @return the center frequency in MHz of the second channel segment
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -715,7 +724,6 @@ public final class SubscribeConfig implements Parcelable {
      * Get the preamble type of the channel.
      * @see Builder#setPreamble(int)
      * @return the preamble used for this channel.
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -730,7 +738,6 @@ public final class SubscribeConfig implements Parcelable {
      * {@link ScanResult #CHANNEL_WIDTH_80MHZ_PLUS_MHZ} or {@link ScanResult#CHANNEL_WIDTH_320MHZ}.
      * @see Builder#setChannelWidth(int)
      * @return the bandwidth repsentation of the Wi-Fi channel
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -765,6 +772,47 @@ public final class SubscribeConfig implements Parcelable {
         private int mCenterFrequency1Mhz = 0;
         private int mPreamble = ResponderConfig.PREAMBLE_HT;
         private int mChannelWidth = ResponderConfig.CHANNEL_WIDTH_20MHZ;
+        private boolean mOffloadPairingEnabled = false;
+
+        /**
+         * Constructor to build a {@link Builder} based on an existing {@link SubscribeConfig}.
+         */
+        @Hide
+        public Builder(@NonNull SubscribeConfig config) {
+            Objects.requireNonNull(config, "config is null");
+            mServiceName = config.mServiceName;
+            mServiceSpecificInfo = config.mServiceSpecificInfo;
+            mMatchFilter = config.mMatchFilter;
+            mSubscribeType = config.mSubscribeType;
+            mTtlSec = config.mTtlSec;
+            mEnableTerminateNotification = config.mEnableTerminateNotification;
+            mEgressDistanceMmSet = config.mEgressDistanceMmSet;
+            mEgressDistanceMm = config.mEgressDistanceMm;
+            mIngressDistanceMmSet = config.mIngressDistanceMmSet;
+            mIngressDistanceMm = config.mIngressDistanceMm;
+            mEnableInstantMode = config.mEnableInstantMode;
+            mBand = config.mBand;
+            mPairingConfig = config.mPairingConfig;
+            mIsSuspendable = config.mIsSuspendable;
+            if (config.mVendorData != null) {
+                mVendorData = new ArrayList<>(config.mVendorData);
+            }
+            mPeriodicRangingInterval = config.mPeriodicRangingInterval;
+            mPeriodicRangingEnabled = config.mPeriodicRangingEnabled;
+            mRttBurstSize = config.mRttBurstSize;
+            mFrequencyMhz = config.mFrequencyMhz;
+            mCenterFrequency0Mhz = config.mCenterFrequency0Mhz;
+            mCenterFrequency1Mhz = config.mCenterFrequency1Mhz;
+            mPreamble = config.mPreamble;
+            mChannelWidth = config.mChannelWidth;
+            mOffloadPairingEnabled = config.mOffloadPairingEnabled;
+        }
+
+        /**
+         * Default constructor.
+         */
+        public Builder() {
+        }
 
         /**
          * Specify the service name of the subscribe session. The actual on-air
@@ -1104,6 +1152,33 @@ public final class SubscribeConfig implements Parcelable {
         }
 
         /**
+         * Configure whether to enable framework offloaded auto-pairing for this subscribe session.
+         *
+         * <p>If this is enabled, the wifi framework will attempt to perform Wi-Fi Aware pairing
+         * automatically before starting the NAN datapath. When pairing happens for the first time,
+         * user authorization may be required (such as entering a pincode or password on the system
+         * UI).
+         *
+         * <p>As a result, apps are highly recommended to increase their connection timeout to at
+         * least 30 seconds when starting a datapath with this field enabled. Additionally, if the
+         * app is using framework offloaded pairing, the framework will override the {@link
+         * AwarePairingConfig} with a framework managed configuration.
+         *
+         * @param enabled If true, enable framework offloaded auto-pairing.
+         * @return the current {@link Builder} builder, enabling chaining of builder methods.
+         */
+        @FlaggedApi(Flags.FLAG_AWARE_AUTO_PAIRING)
+        @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+        @NonNull
+        public Builder setFrameworkOffloadedPairingEnabled(boolean enabled) {
+            if (!SdkLevel.isAtLeastU()) {
+                throw new UnsupportedOperationException();
+            }
+            mOffloadPairingEnabled = enabled;
+            return this;
+        }
+
+        /**
          * Specify whether to configure the subscribe discovery session to be suspendable. This API
          * doesn't suspend the session, it allows it to be suspended and resumed in the future using
          * {@link DiscoverySession#suspend()} and {@link DiscoverySession#resume()} respectively.
@@ -1120,7 +1195,6 @@ public final class SubscribeConfig implements Parcelable {
          *
          * @see DiscoverySession#suspend()
          * @see DiscoverySession#resume()
-         * @hide
          */
         @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
         @RequiresPermission(value = MANAGE_WIFI_NETWORK_SELECTION)
@@ -1140,7 +1214,6 @@ public final class SubscribeConfig implements Parcelable {
          * @param vendorData List of {@link OuiKeyedData} containing the vendor-provided
          *     configuration data. Note that multiple elements with the same OUI are allowed.
          * @return Builder for chaining.
-         * @hide
          */
         @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
         @FlaggedApi(Flags.FLAG_ANDROID_V_WIFI_API)
@@ -1169,7 +1242,6 @@ public final class SubscribeConfig implements Parcelable {
          * @param interval Ranging interval as described in {@link PeriodicRangingInterval}
          * @return The builder to facilitate chaining
          *         {@code builder.setXXX(..).setXXX(..)}.
-         * @hide
          */
         @NonNull
         @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
@@ -1204,7 +1276,6 @@ public final class SubscribeConfig implements Parcelable {
          * @param enable Enable or disable periodic ranging report
          * @return The builder to facilitate chaining
          *         {@code builder.setXXX(..).setXXX(..)}.
-         * @hide
          */
         @NonNull
         @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
@@ -1227,7 +1298,6 @@ public final class SubscribeConfig implements Parcelable {
          * @param burstSize The number of FTM packets used to estimate a range
          * @return The builder to facilitate chaining
          *         {@code builder.setXXX(..).setXXX(..)}.
-         * @hide
          */
         @NonNull
         @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
@@ -1251,7 +1321,6 @@ public final class SubscribeConfig implements Parcelable {
          * @param frequency the frequency of the channel in MHz
          * @return The builder to facilitate chaining
          *         {@code builder.setXXX(..).setXXX(..)}.
-         * @hide
          */
         @NonNull
         @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
@@ -1272,7 +1341,6 @@ public final class SubscribeConfig implements Parcelable {
          * @param centerFreq0 the center frequency in MHz of first channel segment
          * @return The builder to facilitate chaining
          *         {@code builder.setXXX(..).setXXX(..)}.
-         * @hide
          */
         @NonNull
         @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
@@ -1293,7 +1361,6 @@ public final class SubscribeConfig implements Parcelable {
          * @param centerFreq1 the center frequency in MHz of second channel segment
          * @return The builder to facilitate chaining
          *         {@code builder.setXXX(..).setXXX(..)}.
-         * @hide
          */
         @NonNull
         @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
@@ -1313,7 +1380,6 @@ public final class SubscribeConfig implements Parcelable {
          * @param preamble the preamble encoding
          * @return The builder to facilitate chaining
          *         {@code builder.setXXX(..).setXXX(..)}.
-         * @hide
          */
         @NonNull
         @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
@@ -1334,7 +1400,6 @@ public final class SubscribeConfig implements Parcelable {
          * @param channelWidth the bandwidth of the channel in MHz
          * @return The builder to facilitate chaining
          *         {@code builder.setXXX(..).setXXX(..)}.
-         * @hide
          */
         @NonNull
         @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
@@ -1355,7 +1420,8 @@ public final class SubscribeConfig implements Parcelable {
                     mEgressDistanceMm, mIngressDistanceMmSet, mIngressDistanceMm,
                     mEnableInstantMode, mBand, mPairingConfig, mIsSuspendable, mVendorData,
                     mPeriodicRangingInterval, mPeriodicRangingEnabled, mRttBurstSize, mFrequencyMhz,
-                    mCenterFrequency0Mhz, mCenterFrequency1Mhz, mPreamble, mChannelWidth);
+                    mCenterFrequency0Mhz, mCenterFrequency1Mhz, mPreamble, mChannelWidth,
+                    mOffloadPairingEnabled);
 
         }
     }

@@ -16,6 +16,8 @@
 
 package com.android.server.wifi;
 
+import static com.android.net.module.util.MacAddressUtils.createRandomUnicastAddress;
+
 import android.annotation.NonNull;
 import android.content.pm.PackageManager;
 import android.hardware.wifi.supplicant.ISupplicant;
@@ -31,7 +33,6 @@ import android.util.Log;
 import com.android.server.wifi.WifiNative.SupplicantDeathEventHandler;
 import com.android.server.wifi.aware.AwareIfaceAidlSupplicantImpl;
 import com.android.server.wifi.mainline_supplicant.ServiceManagerWrapper;
-import com.android.wifi.flags.Flags;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -267,7 +268,6 @@ public class MainlineSupplicantAidlManager {
         // TODO (b/477990462): Remove the PC exception after PC moves to Android 17.
         return isEnabledInOverlay && (Environment.isSdkAtLeastC()
                 || hasPcFeature(context))
-                && Flags.mainlineSupplicant()
                 && Environment.isMainlineSupplicantBinaryInWifiApex()
                 && !isUnsupportedDevice(context);
     }
@@ -303,8 +303,9 @@ public class MainlineSupplicantAidlManager {
                     if (!checkSupplicantAndLogFailure(methodStr)) {
                         return null;
                     }
+                    byte[] mac = createRandomUnicastAddress().toByteArray();
                     mWifiNanIface = new AwareIfaceAidlSupplicantImpl(mIMainlineSupplicant
-                            .addNanInterface(interfaceName));
+                            .addNanInterface(interfaceName, mac));
                 } catch (RemoteException e) {
                     handleRemoteException(e, methodStr);
                 } catch (ServiceSpecificException e) {
@@ -359,14 +360,5 @@ public class MainlineSupplicantAidlManager {
      */
     public void unregisterDeathHandler(SupplicantDeathEventHandler deathEventHandler) {
         mDeathEventHandler.remove(deathEventHandler);
-    }
-
-    /**
-     * Check if Supplicant Aware is supported or not.
-     * @return true if supports, false otherwise
-     */
-    public boolean isAwareSupported() {
-        return mWifiContext.getResourceCache().getBoolean(
-                com.android.wifi.resources.R.bool.config_supplicantAwareEnabled);
     }
 }

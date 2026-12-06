@@ -31,7 +31,9 @@ import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.AppOpsManager;
 import android.app.admin.DevicePolicyManager;
+import android.app.admin.PolicyIdentifier;
 import android.app.admin.WifiSsidPolicy;
+import android.app.admin.policy.DeviceConnectivityManagement.Wifi;
 import android.content.AttributionSource;
 import android.content.ComponentName;
 import android.content.Context;
@@ -64,6 +66,7 @@ import com.android.modules.utils.build.SdkLevel;
 import com.android.server.wifi.FrameworkFacade;
 import com.android.server.wifi.WifiInjector;
 import com.android.server.wifi.WifiLog;
+import com.android.wifi.flags.Flags;
 import com.android.wifi.resources.R;
 
 import java.util.Arrays;
@@ -1013,6 +1016,27 @@ public class WifiPermissionsUtil {
     /**
      * Returns {@code true} if the calling {@code uid} is the device owner.
      */
+    /**
+     * Returns true if the calling |uid| is a device controller.
+     */
+    public boolean isDeviceController(int uid) {
+        if (!Flags.managedWifiForMum()) return false;
+        // TODO(b/452883875): Implement this.
+        return false;
+    }
+
+    /**
+     * Returns true if the calling |uid| is a user controller.
+     */
+    public boolean isUserController(int uid) {
+        if (!Flags.managedWifiForMum()) return false;
+        // TODO(b/452892816): Implement this.
+        return false;
+    }
+
+    /**
+     * Returns true if the calling |uid| is the device owner.
+     */
     public boolean isDeviceOwner(int uid) {
         Pair<UserHandle, ComponentName> deviceOwner = getDeviceOwner();
 
@@ -1098,10 +1122,20 @@ public class WifiPermissionsUtil {
     }
 
     /**
+     * Returns true if the calling |uid|/|packageName| can manage wifi networks.
+     *
+     * // TODO: b/454116188 - We will add UC or DC role in future.
+     */
+    public boolean canManageNetwork(int uid, @Nullable String packageName) {
+        return isDeviceOwner(uid, packageName) || isProfileOwner(uid, packageName)
+                || isUserController(uid) || isDeviceController(uid);
+    }
+
+    /**
      * Returns {@code true} if the calling {@code uid} is the profile owner of
      * an organization owned device.
      */
-    public boolean isProfileOwnerOfOrganizationOwnedDevice(int uid) {
+    private boolean isProfileOwnerOfOrganizationOwnedDevice(int uid) {
         DevicePolicyManager devicePolicyManager =
                 retrieveDevicePolicyManagerFromUserContext(uid);
         if (devicePolicyManager == null) return false;
@@ -1122,6 +1156,14 @@ public class WifiPermissionsUtil {
         return false;
     }
 
+
+    /**
+     * Returns true if the calling |uid|/|packageName| can override network.
+     */
+    public boolean canOverrideNetwork(int uid, @Nullable String packageName) {
+        return isOrganizationOwnedDeviceAdmin(uid, packageName) || isUserController(uid);
+    }
+
     /**
      * Returns {@code true} if the calling {@code uid} and {@code packageName} is the device owner
      * or the profile owner of an organization owned device.
@@ -1129,7 +1171,8 @@ public class WifiPermissionsUtil {
     public boolean isOrganizationOwnedDeviceAdmin(int uid, @Nullable String packageName) {
         boolean isDeviceOwner =
                 packageName == null ? isDeviceOwner(uid) : isDeviceOwner(uid, packageName);
-        return isDeviceOwner || isProfileOwnerOfOrganizationOwnedDevice(uid);
+        return isDeviceOwner || isProfileOwnerOfOrganizationOwnedDevice(uid)
+                || isDeviceController(uid);
     }
 
     /** Helper method to check if the entity initiating the binder call is a system app. */
@@ -1168,7 +1211,7 @@ public class WifiPermissionsUtil {
      * @return true if the given UID belongs to the current foreground user,
      *         otherwise false.
      */
-    public boolean doesUidBelongToCurrentUserOrDeviceOwner(int uid) {
+    public boolean doesUidBelongToCurrentUserOrDeviceOwnerOrController(int uid) {
         boolean isCurrentProfile = doesUidBelongToUser(
                 uid, mWifiPermissionsWrapper.getCurrentUser());
         if (!isCurrentProfile) {
@@ -1176,7 +1219,7 @@ public class WifiPermissionsUtil {
             EventLog.writeEvent(0x534e4554, "174749461", -1,
                     "Non foreground user trying to modify wifi configuration");
         }
-        return isCurrentProfile || isDeviceOwner(uid);
+        return isCurrentProfile || isDeviceOwner(uid) || isDeviceController(uid);
     }
 
     /**
@@ -1271,7 +1314,7 @@ public class WifiPermissionsUtil {
         boolean isOemPrivilegedAdmin = (SdkLevel.isAtLeastT()) ? isOemPrivilegedAdmin(uid) : false;
 
         return isDeviceOwner(uid, packageName) || isProfileOwner(uid, packageName)
-                || isOemPrivilegedAdmin;
+                || isOemPrivilegedAdmin || isDeviceController(uid) || isUserController(uid);
     }
 
     /**
@@ -1315,16 +1358,26 @@ public class WifiPermissionsUtil {
         //check minimum security level restriction
         if (adminMinimumSecurityLevel != 0) {
             boolean securityRestrictionPassed = false;
+            boolean isFlagWepExcludedFromPersonalEnabled =
+                    android.app.admin.flags.Flags.dpmSecurityLevelWpaOnly();
             for (SecurityParams params : config.getSecurityParamsList()) {
                 int securityLevel = WifiInfo.convertSecurityTypeToDpmWifiSecurity(
-                        WifiInfo.convertWifiConfigurationSecurityType(params.getSecurityType()));
+                        WifiInfo.convertWifiConfigurationSecurityType(params.getSecurityType()),
+                        isFlagWepExcludedFromPersonalEnabled);
 
                 // Skip unknown security type since security level cannot be determined.
                 if (securityLevel == WifiInfo.DPM_SECURITY_TYPE_UNKNOWN) continue;
-
-                if (adminMinimumSecurityLevel <= securityLevel) {
-                    securityRestrictionPassed = true;
-                    break;
+                if (isFlagWepExcludedFromPersonalEnabled) {
+                    if (WifiInfo.getSecurityLevelRank(adminMinimumSecurityLevel)
+                            <= WifiInfo.getSecurityLevelRank(securityLevel)) {
+                        securityRestrictionPassed = true;
+                        break;
+                    }
+                } else {
+                    if (adminMinimumSecurityLevel <= securityLevel) {
+                        securityRestrictionPassed = true;
+                        break;
+                    }
                 }
             }
             if (!securityRestrictionPassed) {
@@ -1396,8 +1449,8 @@ public class WifiPermissionsUtil {
             if (android.multiuser.Flags.userRestrictionConfigWifiSharedPrivate()) {
                 if (isSharedConfig) {
                     return mUserManager.hasUserRestrictionForUser(
-                        UserManager.DISALLOW_CONFIG_WIFI_SHARED,
-                        UserHandle.of(getCurrentUser()));
+                            UserManager.DISALLOW_CONFIG_WIFI_SHARED,
+                            UserHandle.of(getCurrentUser()));
                 }
                 return mUserManager.hasUserRestrictionForUser(
                         UserManager.DISALLOW_CONFIG_WIFI_PRIVATE,
@@ -1407,5 +1460,75 @@ public class WifiPermissionsUtil {
             Binder.restoreCallingIdentity(ident);
         }
         return false;
+    }
+
+    /**
+     * Returns the admin-configured Wi-Fi network selection policy.
+     */
+    public int getWifiNetworkSelectionPolicy() {
+        if (!SdkLevel.isAtLeastB()
+                || !Flags.managedWifiForMum()
+                || !android.app.admin.flags.Flags.policyStreamlining()
+                || !android.app.admin.flags.Flags.policyStreamliningWifiNetworkSelection()) {
+            return Wifi.WIFI_NETWORK_SELECTION_NO_RESTRICTION;
+        }
+        DevicePolicyManager dpm = retrieveDevicePolicyManagerFromContext(mContext);
+        if (dpm != null) {
+            Integer policy = dpm.getResolvedDeviceWidePolicy(Wifi.WIFI_NETWORK_SELECTION);
+            if (policy != null) {
+                return policy;
+            }
+        }
+        return Wifi.WIFI_NETWORK_SELECTION_NO_RESTRICTION;
+    }
+
+    /**
+     * Returns true if the network is disallowed by any of the specified policies.
+     *
+     * <p>Currently, this only handles Wi-Fi network selection policy.
+     *
+     * @param config WifiConfiguration to check.
+     * @param policies Set of PolicyIdentifiers to evaluate.
+     * @return true if the network is restricted by any of the policies, false otherwise.
+     */
+    public boolean isPolicyRestrictedNetwork(
+            @Nullable WifiConfiguration config, @NonNull Set<PolicyIdentifier> policies) {
+        if (!SdkLevel.isAtLeastB()
+                || !Flags.managedWifiForMum()
+                || !android.app.admin.flags.Flags.policyStreamlining()
+                || !android.app.admin.flags.Flags.policyStreamliningWifiNetworkSelection()) {
+            return false;
+        }
+        for (PolicyIdentifier policy : policies) {
+            if (Wifi.WIFI_NETWORK_SELECTION.equals(policy)) {
+                // Managed networks are not restricted by Wi-Fi network selection
+                // policy.
+                if (config != null && config.isManaged()) {
+                    continue;
+                }
+                int wifiNetworkSelectionPolicy = getWifiNetworkSelectionPolicy();
+                if (wifiNetworkSelectionPolicy == Wifi.WIFI_NETWORK_SELECTION_MANAGED_WHEN_AVAILABLE
+                        || wifiNetworkSelectionPolicy == Wifi.WIFI_NETWORK_SELECTION_MANAGED_ONLY) {
+                    return true;
+                }
+            } else {
+                Log.w(TAG, "Policy " + policy + " is not supported yet");
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns true if the Wi-Fi network selection policy restricts manual connection to the
+     * network.
+     */
+    public boolean isWifiNetworkSelectionPolicyRestricted(@Nullable WifiConfiguration config) {
+        if (!SdkLevel.isAtLeastB()
+                || !Flags.managedWifiForMum()
+                || !android.app.admin.flags.Flags.policyStreamlining()
+                || !android.app.admin.flags.Flags.policyStreamliningWifiNetworkSelection()) {
+            return false;
+        }
+        return isPolicyRestrictedNetwork(config, Set.of(Wifi.WIFI_NETWORK_SELECTION));
     }
 }

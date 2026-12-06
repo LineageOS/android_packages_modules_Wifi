@@ -16,6 +16,8 @@
 
 package com.android.server.wifi;
 
+import static android.net.wifi.WifiManager.MAX_LOCK_TAG_LENGTH;
+
 import static com.android.server.wifi.ActiveModeManager.ROLE_CLIENT_LOCAL_ONLY;
 import static com.android.server.wifi.ActiveModeManager.ROLE_CLIENT_PRIMARY;
 import static com.android.server.wifi.ActiveModeManager.ROLE_CLIENT_SECONDARY_TRANSIENT;
@@ -187,7 +189,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
             throws Exception {
         ArgumentCaptor<IBinder.DeathRecipient> deathRecipient =
                 ArgumentCaptor.forClass(IBinder.DeathRecipient.class);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         assertTrue(mWifiLockManager.acquireWifiLock(lockMode, tag, binder, ws));
         assertThat(mWifiLockManager.getStrongestLockMode(),
                 not(WifiManager.WIFI_MODE_NO_LOCKS_HELD));
@@ -840,7 +842,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         when(mClientModeManager.setPowerSave(eq(ClientMode.POWER_SAVE_CLIENT_WIFI_LOCK),
                 anyBoolean())).thenReturn(true);
         InOrder inOrder = inOrder(mClientModeManager);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         assertTrue(mWifiLockManager.acquireWifiLock(WifiManager.WIFI_MODE_SCAN_ONLY, "",
                 mBinder, mWorkSource));
         assertEquals(WifiManager.WIFI_MODE_NO_LOCKS_HELD,
@@ -911,7 +913,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
     public void testForceHiPerfTwice() throws Exception {
         when(mClientModeManager.setPowerSave(eq(ClientMode.POWER_SAVE_CLIENT_WIFI_LOCK),
                 anyBoolean())).thenReturn(true);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         InOrder inOrder = inOrder(mClientModeManager);
 
         assertTrue(mWifiLockManager.forceHiPerfMode(true));
@@ -934,7 +936,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
     public void testForceHiPerfFailure() throws Exception {
         when(mClientModeManager.setPowerSave(eq(ClientMode.POWER_SAVE_CLIENT_WIFI_LOCK),
                 anyBoolean())).thenReturn(false);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         InOrder inOrder = inOrder(mClientModeManager);
 
         assertTrue(mWifiLockManager.acquireWifiLock(WifiManager.WIFI_MODE_SCAN_ONLY, "",
@@ -980,7 +982,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         setScreenState(false);
         when(mActivityManager.getUidImportance(anyInt())).thenReturn(
                 ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         assertTrue(mWifiLockManager.acquireWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
                 "", mBinder, mWorkSource));
         assertEquals(WifiManager.WIFI_MODE_NO_LOCKS_HELD,
@@ -1039,7 +1041,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         when(mActivityManager.getUidImportance(anyInt())).thenReturn(
                 ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE);
 
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         assertTrue(mWifiLockManager.acquireWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
                 "", mBinder, mWorkSource));
         assertEquals(WifiManager.WIFI_MODE_NO_LOCKS_HELD,
@@ -1331,7 +1333,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         // Make sure setLowLatencyMode() is successful
         when(mClientModeManager.setLowLatencyMode(anyBoolean())).thenReturn(true);
 
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
 
         InOrder inOrder = inOrder(mClientModeManager);
 
@@ -1371,7 +1373,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         when(mFrameworkFacade.isAppForeground(any(), anyInt())).thenReturn(false);
         when(mClientModeManager.getSupportedFeaturesBitSet())
                 .thenReturn(createCapabilityBitset(WifiManager.WIFI_FEATURE_LOW_LATENCY));
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
 
         // Make sure setLowLatencyMode()/setPowerSave() is successful
         when(mClientModeManager.setLowLatencyMode(anyBoolean())).thenReturn(true);
@@ -1459,7 +1461,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         setScreenState(false);
         when(mClientModeManager.getSupportedFeaturesBitSet())
                 .thenReturn(createCapabilityBitset(WifiManager.WIFI_FEATURE_LOW_LATENCY));
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
 
         InOrder inOrder = inOrder(mClientModeManager);
 
@@ -1547,7 +1549,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
                 anyBoolean())).thenReturn(true);
         when(mClientModeManager.getSupportedFeaturesBitSet())
                 .thenReturn(createCapabilityBitset(WifiManager.WIFI_FEATURE_LOW_LATENCY));
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
 
         InOrder inOrder = inOrder(mClientModeManager);
 
@@ -1576,7 +1578,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
                 anyBoolean())).thenReturn(true);
         when(mClientModeManager.getSupportedFeaturesBitSet())
                 .thenReturn(createCapabilityBitset(WifiManager.WIFI_FEATURE_LOW_LATENCY));
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         InOrder inOrder = inOrder(mClientModeManager);
 
         assertTrue(mWifiLockManager.forceHiPerfMode(true));
@@ -1609,7 +1611,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
                 anyBoolean())).thenReturn(true);
         when(mClientModeManager.getSupportedFeaturesBitSet())
                 .thenReturn(createCapabilityBitset(WifiManager.WIFI_FEATURE_LOW_LATENCY));
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
 
         InOrder inOrder = inOrder(mClientModeManager);
 
@@ -1697,7 +1699,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
 
         assertTrue(mWifiLockManager.acquireWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "",
                 mBinder, mWorkSource));
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
 
         assertEquals(mDeviceConfigFacade.isHighPerfLockDeprecated() && SdkLevel.isAtLeastU()
                         ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
@@ -1718,7 +1720,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
                 ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND);
 
         acquireWifiLockSuccessful(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "", mBinder, mWorkSource);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, false);
+        setWifiConnected(false);
 
         assertEquals(WifiManager.WIFI_MODE_NO_LOCKS_HELD, mWifiLockManager.getStrongestLockMode());
         verify(mBatteryStats).reportFullWifiLockReleasedFromSource(mWorkSource);
@@ -1751,26 +1753,26 @@ public class WifiLockManagerTest extends WifiBaseTest {
         // mock a single connection on the local only CMM and verify the lock is active
         when(mClientModeManager.isConnected()).thenReturn(false);
         when(mClientModeManager2.isConnected()).thenReturn(true);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager2, true);
+        setWifiConnected(true);
         assertEquals(expectedMode, mWifiLockManager.getStrongestLockMode());
 
         // make another connection and verify the lock is still active.
         when(mClientModeManager.isConnected()).thenReturn(true);
         when(mClientModeManager2.isConnected()).thenReturn(true);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         assertEquals(expectedMode, mWifiLockManager.getStrongestLockMode());
 
         // disconnect the primary, but keep the secondary connected. Verify that the lock is still
         // active.
         when(mClientModeManager.isConnected()).thenReturn(false);
         when(mClientModeManager2.isConnected()).thenReturn(true);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, false);
+        setWifiConnected(true);
         assertEquals(expectedMode, mWifiLockManager.getStrongestLockMode());
 
         // disconnect the secondary. Now verify no more lock is held.
         when(mClientModeManager.isConnected()).thenReturn(false);
         when(mClientModeManager2.isConnected()).thenReturn(false);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager2, false);
+        setWifiConnected(false);
         assertEquals(WifiManager.WIFI_MODE_NO_LOCKS_HELD, mWifiLockManager.getStrongestLockMode());
     }
 
@@ -1811,11 +1813,11 @@ public class WifiLockManagerTest extends WifiBaseTest {
 
         // Activate the lock
         when(mClock.getElapsedSinceBootMillis()).thenReturn(activationTime);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
 
         // Deactivate the lock
         when(mClock.getElapsedSinceBootMillis()).thenReturn(deactivationTime);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, false);
+        setWifiConnected(false);
 
         verify(mWifiMetrics).addWifiLockManagerActiveSession(
                 eq(expectedMode), eq(new int[]{DEFAULT_TEST_UID_1}), eq(new String[]{null}),
@@ -1863,11 +1865,11 @@ public class WifiLockManagerTest extends WifiBaseTest {
 
         // Activate the lock
         when(mClock.getElapsedSinceBootMillis()).thenReturn(activationTime);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
 
         // Deactivate the lock
         when(mClock.getElapsedSinceBootMillis()).thenReturn(deactivationTime);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, false);
+        setWifiConnected(false);
 
         verify(mWifiMetrics).addWifiLockManagerActiveSession(
                 eq(WifiManager.WIFI_MODE_FULL_LOW_LATENCY),
@@ -1984,6 +1986,13 @@ public class WifiLockManagerTest extends WifiBaseTest {
         callback.onScreenStateChanged(screenOn);
     }
 
+    private void setWifiConnected(boolean connected) {
+        WifiDeviceStateChangeManager.StateChangeCallback callback =
+                mStateChangeCallbackArgumentCaptor.getValue();
+        assertNotNull(callback);
+        callback.onStaConnectionStateChanged(connected, 2437);
+    }
+
     /**
      * Verify that low latency indeed skip calling chip power save with the overlay setting,
      * config_wifiLowLatencyLockDisableChipPowerSave = false.
@@ -2050,7 +2059,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         when(mClientModeManager.getSupportedFeaturesBitSet())
                 .thenReturn(createCapabilityBitset(WifiManager.WIFI_FEATURE_LOW_LATENCY));
         acquireWifiLockSuccessful(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "", mBinder, mWorkSource);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         inOrder.verify(testListener).onOwnershipChanged(eq(new int[]{DEFAULT_TEST_UID_1}));
         inOrder.verify(testListener).onActivatedStateChanged(true);
         verify(mWifiMetrics).setLowLatencyState(eq(true));
@@ -2143,7 +2152,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         when(mClientModeManager.getSupportedFeaturesBitSet()).thenReturn(supportedFeatures);
 
         acquireWifiLockSuccessful(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "", mBinder, mWorkSource);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         inOrder.verify(testListener).onOwnershipChanged(eq(new int[]{DEFAULT_TEST_UID_1}));
         inOrder.verify(testListener).onActivatedStateChanged(true);
         inOrder.verify(testListener).onActiveUsersChanged(eq(new int[]{DEFAULT_TEST_UID_1}));
@@ -2167,7 +2176,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         when(mClientModeManager.setLowLatencyMode(anyBoolean())).thenReturn(true);
         when(mClientModeManager.getSupportedFeaturesBitSet())
                 .thenReturn(createCapabilityBitset(WifiManager.WIFI_FEATURE_LOW_LATENCY));
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
 
         // Acquire the lock should report
         assertTrue(mWifiLockManager.acquireWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "",
@@ -2187,10 +2196,10 @@ public class WifiLockManagerTest extends WifiBaseTest {
         setScreenState(false);
         inOrder.verify(mBatteryStats, never()).reportFullWifiLockReleasedFromSource(mWorkSource);
         // Disconnect Wi-Fi should report un-blame
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, false);
+        setWifiConnected(false);
         inOrder.verify(mBatteryStats).reportFullWifiLockReleasedFromSource(mWorkSource);
         // Connect Wi-Fi should report blame
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         inOrder.verify(mBatteryStats).reportFullWifiLockAcquiredFromSource(mWorkSource);
     }
 
@@ -2213,7 +2222,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         when(mClientModeManager.setLowLatencyMode(anyBoolean())).thenReturn(true);
         when(mClientModeManager.getSupportedFeaturesBitSet())
                 .thenReturn(createCapabilityBitset(WifiManager.WIFI_FEATURE_LOW_LATENCY));
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
 
         // Acquire the lock should report
         assertTrue(mWifiLockManager.acquireWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "",
@@ -2261,7 +2270,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         when(mClientModeManager.setLowLatencyMode(anyBoolean())).thenReturn(true);
         when(mClientModeManager.getSupportedFeaturesBitSet())
                 .thenReturn(createCapabilityBitset(WifiManager.WIFI_FEATURE_LOW_LATENCY));
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
 
         // Acquire --> reportFullWifiLockAcquiredFromSource
         assertTrue(mWifiLockManager.acquireWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "",
@@ -2291,9 +2300,9 @@ public class WifiLockManagerTest extends WifiBaseTest {
             setScreenState(true);
             setScreenState(false);
             // disconnected --> reportFullWifiLockReleasedFromSource
-            mWifiLockManager.updateWifiClientConnected(mClientModeManager, false);
+            setWifiConnected(false);
             // connected --> reportFullWifiLockAcquiredFromSource
-            mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+            setWifiConnected(true);
             setScreenState(true);
         }
         // Release --> reportFullWifiLockReleasedFromSource
@@ -2338,7 +2347,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         verifyNoInteractions(mBatteryStats);
 
         // Starting a STA connection should affect blaming for both apps.
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         verify(mBatteryStats).reportFullWifiLockAcquiredFromSource(d2dAllowedWs);
         verify(mBatteryStats).reportFullWifiLockAcquiredFromSource(nonD2dAllowedWs);
 
@@ -2347,7 +2356,7 @@ public class WifiLockManagerTest extends WifiBaseTest {
         verifyNoMoreInteractions(mBatteryStats);
 
         // Ending the STA connection should only affect blaming for the non D2D-allowed app.
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, false);
+        setWifiConnected(false);
         verify(mBatteryStats).reportFullWifiLockReleasedFromSource(nonD2dAllowedWs);
         verify(mBatteryStats, never()).reportFullWifiLockReleasedFromSource(d2dAllowedWs);
 
@@ -2355,6 +2364,104 @@ public class WifiLockManagerTest extends WifiBaseTest {
         mWifiLockManager.updateP2pConnected(false);
         verify(mBatteryStats).reportFullWifiLockReleasedFromSource(d2dAllowedWs);
         verifyNoMoreInteractions(mBatteryStats);
+    }
+
+    /**
+     * Test that {@link WifiLockManager#isLowLatencyModeActivatedByD2dExemptedApp()} returns true
+     * when an XR app activates low-latency mode and a D2D connection is active.
+     */
+    @Test
+    public void testIsLowLatencyActivatedByD2dForXrApplication() throws Exception {
+        when(mClientModeManager.setLowLatencyMode(anyBoolean())).thenReturn(true);
+        when(mClientModeManager.setPowerSave(anyInt(), anyBoolean())).thenReturn(true);
+        when(mClientModeManager.getSupportedFeaturesBitSet())
+                .thenReturn(createCapabilityBitset(WifiManager.WIFI_FEATURE_LOW_LATENCY));
+
+        // Setup caller information for the XR app.
+        IBinder binder = mock(IBinder.class);
+        WorkSource workSource = new WorkSource(DEFAULT_TEST_UID_1);
+        when(mWifiPermissionsUtil.checkRequestCompanionProfileNearbyDeviceStreamingPermission(
+                DEFAULT_TEST_UID_1)).thenReturn(true);
+        when(mActivityManager.getUidImportance(anyInt())).thenReturn(
+                ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND);
+
+        // Acquire the lock while no connections are active. Low-latency mode should be disabled.
+        assertTrue(mWifiLockManager.acquireWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "",
+                binder, workSource));
+        assertEquals(WifiManager.WIFI_MODE_NO_LOCKS_HELD,
+                mWifiLockManager.getStrongestLockMode());
+        assertFalse(mWifiLockManager.isLowLatencyModeActivatedByD2dExemptedApp());
+
+        // A STA connection will enable low-latency mode, but will not report that
+        // D2D is responsible for the activation.
+        setWifiConnected(true);
+        assertEquals(WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                mWifiLockManager.getStrongestLockMode());
+        assertFalse(mWifiLockManager.isLowLatencyModeActivatedByD2dExemptedApp());
+        setWifiConnected(false);
+
+        // A P2P connection will report that D2D is responsible for the activation.
+        mWifiLockManager.updateP2pConnected(true);
+        assertEquals(WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                mWifiLockManager.getStrongestLockMode());
+        assertTrue(mWifiLockManager.isLowLatencyModeActivatedByD2dExemptedApp());
+        mWifiLockManager.updateP2pConnected(false);
+
+        // An Aware connection will also report that D2D is responsible for the activation.
+        mWifiLockManager.updateAwareConnected(true);
+        assertEquals(WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                mWifiLockManager.getStrongestLockMode());
+        assertTrue(mWifiLockManager.isLowLatencyModeActivatedByD2dExemptedApp());
+        mWifiLockManager.updateAwareConnected(false);
+    }
+
+    /**
+     * Test that {@link WifiLockManager#isLowLatencyModeActivatedByD2dExemptedApp()} returns true
+     * when an Android Auto app activates low-latency mode and a STA connection is active.
+     */
+    @Test
+    public void testIsLowLatencyActivatedByD2dForAndroidAutoApplication() throws Exception {
+        when(mClientModeManager.setLowLatencyMode(anyBoolean())).thenReturn(true);
+        when(mClientModeManager.setPowerSave(anyInt(), anyBoolean())).thenReturn(true);
+        when(mClientModeManager.getSupportedFeaturesBitSet())
+                .thenReturn(createCapabilityBitset(WifiManager.WIFI_FEATURE_LOW_LATENCY));
+
+        // Setup caller information for the Android Auto app.
+        IBinder binder = mock(IBinder.class);
+        WorkSource workSource = new WorkSource(DEFAULT_TEST_UID_1);
+        when(mWifiPermissionsUtil.checkRequestCompanionProfileAutomotiveProjectionPermission(
+                DEFAULT_TEST_UID_1)).thenReturn(true);
+        when(mActivityManager.getUidImportance(anyInt())).thenReturn(
+                ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND);
+
+        // Acquire the lock while no connections are active. Low-latency mode should be disabled.
+        assertTrue(mWifiLockManager.acquireWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "",
+                binder, workSource));
+        assertEquals(WifiManager.WIFI_MODE_NO_LOCKS_HELD,
+                mWifiLockManager.getStrongestLockMode());
+        assertFalse(mWifiLockManager.isLowLatencyModeActivatedByD2dExemptedApp());
+
+        // A P2P connection will not trigger low-latency mode.
+        mWifiLockManager.updateP2pConnected(true);
+        assertEquals(WifiManager.WIFI_MODE_NO_LOCKS_HELD,
+                mWifiLockManager.getStrongestLockMode());
+        assertFalse(mWifiLockManager.isLowLatencyModeActivatedByD2dExemptedApp());
+        mWifiLockManager.updateP2pConnected(false);
+
+        // An Aware connection will not trigger low-latency mode.
+        mWifiLockManager.updateAwareConnected(true);
+        assertEquals(WifiManager.WIFI_MODE_NO_LOCKS_HELD,
+                mWifiLockManager.getStrongestLockMode());
+        assertFalse(mWifiLockManager.isLowLatencyModeActivatedByD2dExemptedApp());
+        mWifiLockManager.updateAwareConnected(false);
+
+        // A STA connection will trigger low-latency mode, and indicate that an
+        // exempted app (i.e. Android Auto) is responsible for the activation.
+        setWifiConnected(true);
+        assertEquals(WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                mWifiLockManager.getStrongestLockMode());
+        assertTrue(mWifiLockManager.isLowLatencyModeActivatedByD2dExemptedApp());
+        setWifiConnected(false);
     }
 
     /**
@@ -2385,10 +2492,53 @@ public class WifiLockManagerTest extends WifiBaseTest {
 
         // Starting a STA connection and restarting the screen should update the blame.
         setScreenState(false);
-        mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+        setWifiConnected(true);
         setScreenState(true);
         assertEquals(WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
                 mWifiLockManager.getStrongestLockMode());
         verify(mBatteryStats).reportFullWifiLockAcquiredFromSource(mWorkSource);
+    }
+
+    private String getDumpString() {
+        StringWriter sw = new StringWriter();
+        PrintWriter pw = new PrintWriter(sw);
+        mWifiLockManager.dump(pw);
+        return sw.toString();
+    }
+
+    /**
+     * Verifies that a lock tag exceeding the maximum allowed length is trimmed.
+     */
+    @Test
+    public void testAcquireLockWithLongTagIsTrimmed() throws Exception {
+        setScreenState(true);
+        when(mActivityManager.getUidImportance(anyInt())).thenReturn(
+                ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND);
+
+        String longTag = new String(new char[MAX_LOCK_TAG_LENGTH + 50]).replace('\0', 'a');
+        String expectedTag = longTag.substring(0, MAX_LOCK_TAG_LENGTH);
+
+        acquireWifiLockSuccessful(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, longTag,
+                mBinder, mWorkSource);
+
+        String dumpString = getDumpString();
+        assertTrue(dumpString.contains("WifiLock{" + expectedTag + " type="));
+        assertFalse(dumpString.contains("WifiLock{" + longTag + " type="));
+    }
+
+    /**
+     * Verifies that acquiring a lock with a null tag does not crash and is handled correctly.
+     */
+    @Test
+    public void testAcquireLockWithNullTag() throws Exception {
+        setScreenState(true);
+        when(mActivityManager.getUidImportance(anyInt())).thenReturn(
+                ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND);
+
+        acquireWifiLockSuccessful(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, null,
+                mBinder, mWorkSource);
+
+        String dumpString = getDumpString();
+        assertTrue(dumpString.contains("WifiLock{null type="));
     }
 }

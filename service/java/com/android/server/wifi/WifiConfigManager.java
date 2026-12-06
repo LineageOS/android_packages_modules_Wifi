@@ -149,6 +149,21 @@ public class WifiConfigManager {
                 }
             };
 
+    /** Alarm tag to use for starting non-wakeup alarms for aging out scan detail caches. */
+    @VisibleForTesting
+    public static final String SCAN_DETAIL_CACHE_AGE_OUT_ALARM_TAG = "ScanDetailCacheAgeOutAlarm";
+    /** Max age of scan results in scan detail caches (1 hour). */
+    @VisibleForTesting
+    public static final long SCAN_CACHE_ENTRIES_MAX_AGE_MS = 60 * 60 * 1000;
+    private boolean mScanDetailCacheAgeOutPending;
+    /** Alarm listener for aging out scan detail caches. */
+    private final AlarmManager.OnAlarmListener mScanDetailCacheAgeOutListener =
+            new AlarmManager.OnAlarmListener() {
+                public void onAlarm() {
+                    ageOutScanDetailCaches();
+                }
+            };
+
     /**
      * Interface for other modules to listen to the network updated events.
      * Note: Credentials are masked to avoid accidentally sending credentials outside the stack.
@@ -244,6 +259,18 @@ public class WifiConfigManager {
      */
     @VisibleForTesting
     public static final int SCAN_CACHE_ENTRIES_TRIM_SIZE = 128;
+    /**
+     * Optimized max size of scan details to cache in {@link #mScanDetailCaches}
+     * under go/project-pym.
+     */
+    @VisibleForTesting
+    public static final int SCAN_CACHE_ENTRIES_MAX_SIZE_OPTIMIZED = 48;
+    /**
+     * Optimized trim size of scan details to cache in {@link #mScanDetailCaches}
+     * under go/project-pym.
+     */
+    @VisibleForTesting
+    public static final int SCAN_CACHE_ENTRIES_TRIM_SIZE_OPTIMIZED = 32;
     /**
      * Link networks only if they have less than this number of scan cache entries.
      */
@@ -759,6 +786,9 @@ public class WifiConfigManager {
         if (!TextUtils.isEmpty(configuration.preSharedKey)) {
             configuration.preSharedKey = PASSWORD_MASK;
         }
+        if (configuration.hasEncryptedPreSharedKey()) {
+            configuration.setEncryptedPreSharedKey(new byte[0], new byte[0]);
+        }
         if (configuration.wepKeys != null) {
             for (int i = 0; i < configuration.wepKeys.length; i++) {
                 if (!TextUtils.isEmpty(configuration.wepKeys[i])) {
@@ -770,6 +800,7 @@ public class WifiConfigManager {
                 configuration.enterpriseConfig.getPassword())) {
             configuration.enterpriseConfig.setPassword(PASSWORD_MASK);
         }
+        configuration.clearDppKeys();
     }
 
     /**
@@ -946,6 +977,26 @@ public class WifiConfigManager {
     }
 
     /**
+     * Retrieves the configured network for the same network as the given configuration
+     * (i.e., has the same value for getSsidAndSecurityTypeString()), with passwords masked.
+     *
+     * @param config The {@link WifiConfiguration} to check.
+     * @return WifiConfiguration object if found, null otherwise.
+     */
+    public @Nullable WifiConfiguration isSameNetworkConfigured(@NonNull WifiConfiguration config) {
+        if (config == null) {
+            return null;
+        }
+        String targetKey = config.getSsidAndSecurityTypeString();
+        for (WifiConfiguration configured : getInternalConfiguredNetworks()) {
+            if (TextUtils.equals(targetKey, configured.getSsidAndSecurityTypeString())) {
+                return createExternalWifiConfiguration(configured, true, Process.WIFI_UID);
+            }
+        }
+        return null;
+    }
+
+    /**
      * Retrieves the configured network corresponding to the provided networkId with password
      * masked.
      *
@@ -1072,6 +1123,14 @@ public class WifiConfigManager {
         if (internalConfig != null) {
             return internalConfig;
         }
+        // For private networks, ensure the creatorUserId is set to the current
+        // user before attempting to find by configKey, as the configKey
+        // calculation depends on it.
+        if (Environment.isSdkAtLeastC()
+                && mFeatureFlags.multiUserWifiEnhancement() && !config.shared
+                && config.getStoredCreatorUserId() == -2) {
+            config.setCreatorUserId(mCurrentUserId);
+        }
         internalConfig = mConfiguredNetworks.getByConfigKeyForCurrentUser(
                 config.getProfileKey());
         if (internalConfig != null) {
@@ -1193,6 +1252,14 @@ public class WifiConfigManager {
         // device, allow all modifications.
         if (isOrganizationOwnedDeviceAdmin) {
             return true;
+        }
+
+        if (mFeatureFlags.managedWifiForMum() && config.isLockedDown()) {
+            // Only managed networks can be locked-down.
+            if (config.managedUid == uid) {
+                return true;
+            }
+            return false;
         }
 
         // The configuration is disallowed to be updated by other user.
@@ -1510,6 +1577,10 @@ public class WifiConfigManager {
                     externalConfig.isAllowedToUpdateByOtherUsers());
         }
 
+        if (mFeatureFlags.managedWifiForMum()) {
+            newInternalConfig.setLockedDown(externalConfig.isLockedDown());
+        }
+
         // Add debug information for network addition.
         newInternalConfig.creatorUid = newInternalConfig.lastUpdateUid = uid;
         if (Environment.isSdkAtLeastC() && mFeatureFlags.multiUserWifiEnhancement()) {
@@ -1517,6 +1588,7 @@ public class WifiConfigManager {
         }
         newInternalConfig.creatorName = newInternalConfig.lastUpdateName =
                 packageName != null ? packageName : mContext.getPackageManager().getNameForUid(uid);
+        updateManagedState(newInternalConfig);
         newInternalConfig.lastUpdated = mClock.getWallClockMillis();
         newInternalConfig.numRebootsSinceLastUse = 0;
         initRandomizedMacForInternalConfig(newInternalConfig);
@@ -1526,9 +1598,12 @@ public class WifiConfigManager {
                 if (p.isSecurityType(WifiConfiguration.SECURITY_TYPE_OPEN)
                         || p.isSecurityType(WifiConfiguration.SECURITY_TYPE_WEP)
                         || p.isSecurityType(WifiConfiguration.SECURITY_TYPE_OWE)) {
-                    // Only change auto join in AAPM for non DO/PO networks
-                    if (!isDeviceOwnerProfileOwner(
-                            newInternalConfig.creatorUid, newInternalConfig.creatorName)) {
+                    // Only change auto join in AAPM for non-managed/non-DOPO networks
+                    boolean isManagedOrDOPO = mFeatureFlags.managedWifiForMum()
+                            ? newInternalConfig.isManaged()
+                            : isDeviceOwnerProfileOwner(newInternalConfig.creatorUid,
+                                    newInternalConfig.creatorName);
+                    if (!isManagedOrDOPO) {
                         newInternalConfig.setAutoJoinInAdvancedProtectionModeEnabled(false);
                         break;
                     }
@@ -1570,7 +1645,40 @@ public class WifiConfigManager {
                 newInternalConfig.setCreatorUserId(mCurrentUserId);
             }
         }
+        updateManagedState(newInternalConfig);
+        if (mFeatureFlags.managedWifiForMum()) {
+            newInternalConfig.setLockedDown(externalConfig.isLockedDown());
+        }
         return newInternalConfig;
+    }
+
+    private void updateManagedState(WifiConfiguration config) {
+        if (mFeatureFlags.managedWifiForMum()) {
+            boolean wasManaged = config.isManaged();
+            boolean creatorCanManage = mWifiPermissionsUtil.canManageNetwork(
+                    config.creatorUid, config.creatorName);
+            boolean updaterCanManage = mWifiPermissionsUtil.canManageNetwork(
+                    config.lastUpdateUid, config.lastUpdateName);
+
+            config.setManaged(wasManaged || creatorCanManage || updaterCanManage);
+
+            if (config.isManaged()) {
+                if (config.managedUid == -1) {
+                    if (updaterCanManage) {
+                        config.managedUid = config.lastUpdateUid;
+                    } else if (creatorCanManage) {
+                        config.managedUid = config.creatorUid;
+                    }
+                } else {
+                    // If already has a valid managedUid, we keep it unless the updater itself
+                    // has managed permission, in which case we can update managedUid to the
+                    // new owner.
+                    if (updaterCanManage) {
+                        config.managedUid = config.lastUpdateUid;
+                    }
+                }
+            }
+        }
     }
 
     private void logUserActionEvents(WifiConfiguration before, WifiConfiguration after) {
@@ -1673,6 +1781,19 @@ public class WifiConfigManager {
                     existingInternalConfig);
         }
 
+        // Only allow changes in managed or locked if the user has permission
+        if (mFeatureFlags.managedWifiForMum()
+                && WifiConfigurationUtil.hasManagedConfigChanged(
+                existingInternalConfig, newInternalConfig)
+                && !mWifiPermissionsUtil.canManageNetwork(uid, packageName)) {
+            Log.e(TAG, "UID " + uid
+                    + " does not have permission to modify managed or locked Settings");
+            return new Pair<>(
+                    new NetworkUpdateResult(WifiConfiguration.INVALID_NETWORK_ID,
+                            STATUS_NO_PERMISSION_MODIFY_CONFIG),
+                    existingInternalConfig);
+        }
+
         // Only add networks with proxy settings if the user has permission to
         if (WifiConfigurationUtil.hasProxyChanged(existingInternalConfig, newInternalConfig)
                 && !canModifyProxySettings(uid, packageName)) {
@@ -1723,6 +1844,21 @@ public class WifiConfigManager {
             Log.e(TAG, "UID " + uid + " does not have permission to modify send DHCP hostname "
                     + "setting " + config.getProfileKey() + ". Must have "
                     + "NETWORK_SETTINGS or NETWORK_SETUP_WIZARD.");
+            return new Pair<>(
+                    new NetworkUpdateResult(WifiConfiguration.INVALID_NETWORK_ID),
+                    existingInternalConfig);
+        }
+
+        if (WifiConfigurationUtil.hasCarrierOrPrivilegedSettingsChanged(existingInternalConfig,
+                newInternalConfig) && !config.fromWifiNetworkSuggestion
+                && !mWifiPermissionsUtil.checkNetworkSettingsPermission(uid)
+                && !mWifiPermissionsUtil.checkNetworkCarrierProvisioningPermission(uid)
+                && (packageName == null
+                || mWifiCarrierInfoManager.getCarrierIdForPackageWithCarrierPrivileges(
+                packageName) == TelephonyManager.UNKNOWN_CARRIER_ID)) {
+            Log.e(TAG, "UID " + uid + " does not have permission to modify carrier or privileged "
+                    + "settings " + config.getProfileKey() + ". Must have NETWORK_SETTINGS, "
+                    + "NETWORK_CARRIER_PROVISIONING, or carrier privileges.");
             return new Pair<>(
                     new NetworkUpdateResult(WifiConfiguration.INVALID_NETWORK_ID),
                     existingInternalConfig);
@@ -1803,7 +1939,7 @@ public class WifiConfigManager {
                         existingInternalConfig, newInternalConfig);
         if (hasCredentialChanged) {
             newInternalConfig.getNetworkSelectionStatus().setHasEverConnected(false);
-            newInternalConfig.setHasPreSharedKeyChanged(true);
+                newInternalConfig.setHasPreSharedKeyChanged(true);
             Log.i(TAG, "Credential changed for netId=" + newInternalConfig.networkId);
         }
 
@@ -1869,7 +2005,7 @@ public class WifiConfigManager {
      */
     public NetworkUpdateResult addOrUpdateNetwork(WifiConfiguration config, int uid,
             @Nullable String packageName, boolean overrideCreator) {
-        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(uid)) {
+        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
             Log.e(TAG, "UID " + uid + " not visible to the current user");
             return new NetworkUpdateResult(WifiConfiguration.INVALID_NETWORK_ID);
         }
@@ -1888,6 +2024,26 @@ public class WifiConfigManager {
             return new NetworkUpdateResult(WifiConfiguration.INVALID_NETWORK_ID);
         }
         config.convertLegacyFieldsToSecurityParamsIfNeeded();
+        boolean shouldRemovePrivateConfig = false;
+        WifiConfiguration sameConfigToRemove = null;
+        boolean forcePreferShared = !Environment.isSdkAtLeastC()
+                || mContext.getResources().getBoolean(
+                R.bool.config_wifiAlwaysPreferSharedMechanism);
+        if (forcePreferShared && !config.fromWifiNetworkSuggestion
+                && !config.fromWifiNetworkSpecifier && !config.isPasspoint()) {
+            WifiConfiguration sameConfig = isSameNetworkConfigured(config);
+            if (sameConfig != null) {
+                if (config.shared && !sameConfig.shared) {
+                    Log.i(TAG, "Removing private network as a shared equivalent is being added");
+                    shouldRemovePrivateConfig = true;
+                    sameConfigToRemove = sameConfig;
+                } else if (!config.shared && sameConfig.shared) {
+                    Log.i(TAG, "Changing private network to shared as a shared equivalent "
+                            + "already exists");
+                    config.shared = true;
+                }
+            }
+        }
         WifiConfiguration existingConfig = getInternalConfiguredNetwork(config);
         if (!config.isEphemeral()) {
             // Removes the existing ephemeral network if it exists to add this configuration.
@@ -1907,6 +2063,10 @@ public class WifiConfigManager {
         if (!result.isSuccess()) {
             Log.e(TAG, "Failed to add/update network " + config.getPrintableSsid());
             return result;
+        }
+        if (shouldRemovePrivateConfig && sameConfigToRemove != null) {
+            removeNetwork(sameConfigToRemove.networkId, sameConfigToRemove.creatorUid,
+                    config.creatorName);
         }
         WifiConfiguration newConfig = getInternalConfiguredNetwork(result.getNetworkId());
         sendConfiguredNetworkChangedBroadcast(
@@ -2150,7 +2310,7 @@ public class WifiConfigManager {
      * @return true if successful, false otherwise.
      */
     public boolean removeNetwork(int networkId, int uid, String packageName) {
-        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(uid)) {
+        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
             Log.e(TAG, "UID " + uid + " not visible to the current user");
             return false;
         }
@@ -2381,6 +2541,8 @@ public class WifiConfigManager {
     private boolean updateNetworkSelectionStatus(@NonNull WifiConfiguration config, int reason) {
         int prevNetworkSelectionStatus = config.getNetworkSelectionStatus()
                 .getNetworkSelectionStatus();
+        int prevDisableReason = config.getNetworkSelectionStatus()
+                .getNetworkSelectionDisableReason();
         int prevAuthFailureCounter = config.getNetworkSelectionStatus().getDisableReasonCounter(
                 WifiConfiguration.NetworkSelectionStatus.DISABLED_AUTHENTICATION_FAILURE);
         if (!mWifiBlocklistMonitor.updateNetworkSelectionStatus(config, reason)) {
@@ -2388,9 +2550,12 @@ public class WifiConfigManager {
         }
         int newNetworkSelectionStatus = config.getNetworkSelectionStatus()
                 .getNetworkSelectionStatus();
+        int newDisableReason = config.getNetworkSelectionStatus()
+                .getNetworkSelectionDisableReason();
         int newAuthFailureCounter = config.getNetworkSelectionStatus().getDisableReasonCounter(
                 WifiConfiguration.NetworkSelectionStatus.DISABLED_AUTHENTICATION_FAILURE);
-        if (prevNetworkSelectionStatus != newNetworkSelectionStatus) {
+        if (prevNetworkSelectionStatus != newNetworkSelectionStatus
+                || prevDisableReason != newDisableReason) {
             sendNetworkSelectionStatusChangedUpdate(config, newNetworkSelectionStatus, reason);
             sendConfiguredNetworkChangedBroadcast(WifiManager.CHANGE_REASON_CONFIG_CHANGE, config);
         } else if (prevAuthFailureCounter != newAuthFailureCounter) {
@@ -2480,7 +2645,7 @@ public class WifiConfigManager {
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "Enabling network " + networkId + " (disableOthers " + disableOthers + ")");
         }
-        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(uid)) {
+        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
             Log.e(TAG, "UID " + uid + " not visible to the current user");
             return false;
         }
@@ -2521,7 +2686,7 @@ public class WifiConfigManager {
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "Disabling network " + networkId);
         }
-        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(uid)) {
+        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
             Log.e(TAG, "UID " + uid + " package " + packageName
                     + " not visible to the current user");
             return false;
@@ -2591,7 +2756,7 @@ public class WifiConfigManager {
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "Update network last connect UID for " + networkId);
         }
-        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(uid)) {
+        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
             Log.e(TAG, "UID " + uid + " not visible to the current user");
             return false;
         }
@@ -2975,8 +3140,11 @@ public class WifiConfigManager {
         if (config == null) return null;
         ScanDetailCache cache = getScanDetailCacheForNetwork(config.networkId);
         if (cache == null && config.networkId != WifiConfiguration.INVALID_NETWORK_ID) {
-            cache = new ScanDetailCache(
-                    config, SCAN_CACHE_ENTRIES_MAX_SIZE, SCAN_CACHE_ENTRIES_TRIM_SIZE);
+            int maxSize = mFeatureFlags.optimizeScanDetailCacheSize()
+                    ? SCAN_CACHE_ENTRIES_MAX_SIZE_OPTIMIZED : SCAN_CACHE_ENTRIES_MAX_SIZE;
+            int trimSize = mFeatureFlags.optimizeScanDetailCacheSize()
+                    ? SCAN_CACHE_ENTRIES_TRIM_SIZE_OPTIMIZED : SCAN_CACHE_ENTRIES_TRIM_SIZE;
+            cache = new ScanDetailCache(config, maxSize, trimSize);
             mScanDetailCaches.put(config.networkId, cache);
         }
         return cache;
@@ -3010,6 +3178,7 @@ public class WifiConfigManager {
 
         // Add the scan detail to this network's scan detail cache.
         scanDetailCache.put(scanDetail);
+        startScanDetailCacheAgeOutAlarm();
     }
 
     /**
@@ -3567,10 +3736,6 @@ public class WifiConfigManager {
                     || !config.enterpriseConfig.isAuthenticationSimBased()) {
                 continue;
             }
-            if (config.ephemeral || config.isPasspoint()) {
-                removeNetwork(config.networkId, config.creatorUid, config.creatorName);
-                continue;
-            }
             if (config.enterpriseConfig.getEapMethod() == WifiEnterpriseConfig.Eap.PEAP) {
                 Pair<String, String> currentIdentity =
                         mWifiCarrierInfoManager.getSimIdentity(config);
@@ -3607,14 +3772,18 @@ public class WifiConfigManager {
         WifiConfiguration[] copiedConfigs =
                 mConfiguredNetworks.valuesForAllUsers().toArray(new WifiConfiguration[0]);
         for (WifiConfiguration config : copiedConfigs) {
-            if (!config.ephemeral
-                    || config.subscriptionId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
-                continue;
-            }
             if (carrierPrivilegedPackages.contains(config.creatorName)) {
+                // Skip if the network is created by a privileged app.
                 continue;
             }
-            removeNetwork(config.networkId, config.creatorUid, config.creatorName);
+            if (config.subscriptionId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                // Skip if the network is not associated with a subscription.
+                continue;
+            }
+            if (config.ephemeral || config.isPasspoint()) {
+                // Remove ephemeral carrier networks and passpoint networks.
+                removeNetwork(config.networkId, config.creatorUid, config.creatorName);
+            }
         }
     }
 
@@ -3769,6 +3938,7 @@ public class WifiConfigManager {
         mNonCarrierMergedNetworksStatusTracker.clear();
         mRandomizedMacAddressMapping.clear();
         mScanDetailCaches.clear();
+        stopScanDetailCacheAgeOutAlarm();
         clearLastSelectedNetwork();
     }
 
@@ -3807,6 +3977,7 @@ public class WifiConfigManager {
         mUserTemporarilyDisabledList.clear();
         mNonCarrierMergedNetworksStatusTracker.clear();
         mScanDetailCaches.clear();
+        stopScanDetailCacheAgeOutAlarm();
         clearLastSelectedNetwork();
         return removedNetworkIds;
     }
@@ -4049,6 +4220,16 @@ public class WifiConfigManager {
     }
 
     /**
+     * Updates frequency tracking stores when the connected BSS frequency changes due to a
+     * Channel Switch Announcement (CSA). Ensures PNO scanning uses the post-CSA frequency.
+     */
+    public void updateConnectedNetworkFrequency(int networkId, int newFrequency) {
+        WifiConfiguration config = getInternalConfiguredNetwork(networkId);
+        if (config == null) return;
+        mWifiScoreCard.lookupNetwork(config.SSID).addFrequency(newFrequency);
+    }
+
+    /**
      * Save the current snapshot of the in-memory lists to the config store.
      *
      * @return Whether the write was successful or not, this is applicable only for force writes.
@@ -4081,6 +4262,47 @@ public class WifiConfigManager {
         if (mBufferedWritePending) {
             mAlarmManager.cancel(mBufferedWriteListener);
             mBufferedWritePending = false;
+        }
+    }
+
+    /**
+     * Helper method to start a scan detail cache age out non-wakeup alarm if one doesn't
+     * already exist.
+     */
+    private void startScanDetailCacheAgeOutAlarm() {
+        if (!mScanDetailCacheAgeOutPending) {
+            mAlarmManager.set(
+                    AlarmManager.ELAPSED_REALTIME,
+                    mClock.getElapsedSinceBootMillis() + SCAN_CACHE_ENTRIES_MAX_AGE_MS,
+                    SCAN_DETAIL_CACHE_AGE_OUT_ALARM_TAG,
+                    mScanDetailCacheAgeOutListener,
+                    mHandler);
+            mScanDetailCacheAgeOutPending = true;
+        }
+    }
+
+    /** Helper method to stop a scan detail cache age out alarm if one exists. */
+    private void stopScanDetailCacheAgeOutAlarm() {
+        if (mScanDetailCacheAgeOutPending) {
+            mAlarmManager.cancel(mScanDetailCacheAgeOutListener);
+            mScanDetailCacheAgeOutPending = false;
+        }
+    }
+
+    /**
+     * Age out stale entries across all ScanDetailCache instances.
+     */
+    @VisibleForTesting
+    public void ageOutScanDetailCaches() {
+        mScanDetailCacheAgeOutPending = false;
+        long now = mClock.getWallClockMillis();
+        for (ScanDetailCache cache : mScanDetailCaches.values()) {
+            if (cache != null) {
+                cache.ageOut(SCAN_CACHE_ENTRIES_MAX_AGE_MS, now);
+            }
+        }
+        if (!mScanDetailCaches.isEmpty()) {
+            startScanDetailCacheAgeOutAlarm();
         }
     }
 

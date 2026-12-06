@@ -29,6 +29,7 @@ import static com.android.server.wifi.hotspot2.anqp.Constants.ANQPElementType.HS
 import static com.android.server.wifi.hotspot2.anqp.Constants.ANQPElementType.HSWANMetrics;
 
 import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.hardware.wifi.supplicant.AnqpData;
@@ -63,8 +64,10 @@ import android.hardware.wifi.supplicant.UsdTerminateReasonCode;
 import android.hardware.wifi.supplicant.WpsConfigError;
 import android.hardware.wifi.supplicant.WpsErrorIndication;
 import android.net.MacAddress;
+import android.net.wifi.ScanResult;
 import android.net.wifi.SecurityParams;
 import android.net.wifi.SupplicantState;
+import android.net.wifi.WifiAnnotations;
 import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiSsid;
@@ -81,6 +84,7 @@ import com.android.server.wifi.hotspot2.WnmData;
 import com.android.server.wifi.hotspot2.anqp.ANQPElement;
 import com.android.server.wifi.hotspot2.anqp.ANQPParser;
 import com.android.server.wifi.hotspot2.anqp.Constants;
+import com.android.server.wifi.rtt.SupplicantWifiRttControllerAidlImpl;
 import com.android.server.wifi.usd.UsdRequestManager;
 import com.android.server.wifi.util.HalAidlUtil;
 import com.android.server.wifi.util.NativeUtil;
@@ -109,6 +113,7 @@ class SupplicantStaIfaceCallbackAidlImpl extends ISupplicantStaIfaceCallback.Stu
     // Current SSID in WifiSsid.toString() format. May be translated to UTF-8 if SSID translation
     // is enabled.
     private String mCurrentSsid = null;
+    private BitSet mFrameworkKeyMgmtMask = null;
     private final Handler mEventHandler;
 
     SupplicantStaIfaceCallbackAidlImpl(@NonNull SupplicantStaIfaceHalAidlBase staIfaceHal,
@@ -137,6 +142,7 @@ class SupplicantStaIfaceCallbackAidlImpl extends ISupplicantStaIfaceCallback.Stu
             mStaIfaceHal.logCallback("onNetworkRemoved id=" + id);
             // Reset state since network has been removed.
             mStateBeforeDisconnect = StaIfaceCallbackState.INACTIVE;
+            mFrameworkKeyMgmtMask = null;
         }
     }
 
@@ -220,6 +226,9 @@ class SupplicantStaIfaceCallbackAidlImpl extends ISupplicantStaIfaceCallback.Stu
                     || newState == StaIfaceCallbackState.COMPLETED) {
                 mCurrentSsid = wifiSsid.toString();
                 mStaIfaceHal.updateOnLinkedNetworkRoaming(mIfaceName, id, false);
+            }
+            if (newState == StaIfaceCallbackState.ASSOCIATED) {
+                mFrameworkKeyMgmtMask = keyMgmtMask;
             }
 
             if (newState == StaIfaceCallbackState.COMPLETED) {
@@ -348,7 +357,8 @@ class SupplicantStaIfaceCallbackAidlImpl extends ISupplicantStaIfaceCallback.Stu
                 }
                 if (mStateBeforeDisconnect == StaIfaceCallbackState.FOURWAY_HANDSHAKE
                         && NativeUtil.isEapol4WayHandshakeFailureDueToWrongPassword(
-                                curConfiguration, locallyGenerated, reasonCode)) {
+                                curConfiguration, mFrameworkKeyMgmtMask, locallyGenerated,
+                                reasonCode)) {
                     mWifiMonitor.broadcastAuthenticationFailureEvent(
                             mIfaceName, WifiManager.ERROR_AUTH_FAILURE_WRONG_PSWD, -1,
                             mCurrentSsid, MacAddress.fromBytes(bssid));
@@ -363,6 +373,7 @@ class SupplicantStaIfaceCallbackAidlImpl extends ISupplicantStaIfaceCallback.Stu
             mWifiMonitor.broadcastNetworkDisconnectionEvent(
                     mIfaceName, locallyGenerated, reasonCode,
                     mCurrentSsid, NativeUtil.macAddressFromByteArray(bssid));
+            mFrameworkKeyMgmtMask = null;
         }
     }
 
@@ -648,17 +659,22 @@ class SupplicantStaIfaceCallbackAidlImpl extends ISupplicantStaIfaceCallback.Stu
 
     @Override
     public void onPmkCacheAdded(long expirationTimeInSec, byte[] serializedEntry) {
-        handlePmkSaCacheAddedEvent(null, expirationTimeInSec, serializedEntry);
+        handlePmkSaCacheAddedEvent(null, expirationTimeInSec, serializedEntry, null);
     }
 
     @Override
     public void onPmkSaCacheAdded(PmkSaCacheData pmkSaData) {
-        handlePmkSaCacheAddedEvent(pmkSaData.bssid, pmkSaData.expirationTimeInSec,
-                pmkSaData.serializedEntry);
+        if (getInterfaceVersion() >= 4) {
+            handlePmkSaCacheAddedEvent(pmkSaData.bssid, pmkSaData.expirationTimeInSec,
+                    pmkSaData.serializedEntry, pmkSaData.pmkid);
+        } else {
+            handlePmkSaCacheAddedEvent(pmkSaData.bssid, pmkSaData.expirationTimeInSec,
+                    pmkSaData.serializedEntry, null);
+        }
     }
 
     private void handlePmkSaCacheAddedEvent(byte[/* 6 */] bssid, long expirationTimeInSec,
-            byte[] serializedEntry) {
+            byte[] serializedEntry, @Nullable byte[] pmkid) {
         WifiConfiguration curConfig = mStaIfaceHal.getCurrentNetworkLocalConfig(mIfaceName);
         if (curConfig == null) {
             return;
@@ -671,7 +687,7 @@ class SupplicantStaIfaceCallbackAidlImpl extends ISupplicantStaIfaceCallback.Stu
         }
 
         mStaIfaceHal.addPmkCacheEntry(mIfaceName, curConfig.networkId, bssid, expirationTimeInSec,
-                NativeUtil.byteArrayToArrayList(serializedEntry));
+                NativeUtil.byteArrayToArrayList(serializedEntry), pmkid);
         mStaIfaceHal.logCallback(
                 "handlePmkSaCacheAddedEvent: update pmk cache for config id "
                         + curConfig.networkId + " on " + mIfaceName);
@@ -753,6 +769,34 @@ class SupplicantStaIfaceCallbackAidlImpl extends ISupplicantStaIfaceCallback.Stu
         }
     }
 
+    /**
+     * Convert a HAL RttBw bitmask (android.hardware.wifi.supplicant.RttBw) to a
+     * WifiAnnotations.ChannelWidth sequential integer (ScanResult.CHANNEL_WIDTH_*).
+     * halToFrameworkRttPacketBandwidth returns RangingResult.UNSPECIFIED (-1) for
+     * unknown values such as RttBw.INVALID=0. Fall back to CHANNEL_WIDTH_20MHZ
+     * for any negative result.
+     */
+    private static @WifiAnnotations.ChannelWidth int halRttBwToFrameworkChannelWidth(
+            int halRttBw) {
+        int result = SupplicantWifiRttControllerAidlImpl
+                .halToFrameworkRttPacketBandwidth(halRttBw);
+        return result >= 0 ? result : ScanResult.CHANNEL_WIDTH_20MHZ;
+    }
+
+    /**
+     * Convert a HAL RttPreamble bitmask (android.hardware.wifi.supplicant.RttPreamble) to a
+     * WifiAnnotations.PreambleType sequential integer (ScanResult.PREAMBLE_*).
+     * Falls back to PREAMBLE_LEGACY for unknown or invalid values.
+     */
+    private static @WifiAnnotations.PreambleType int halRttPreambleToFrameworkPreamble(
+            int halRttPreamble) {
+        try {
+            return SupplicantWifiRttControllerAidlImpl.halToFrameworkPreamble(halRttPreamble);
+        } catch (Exception e) {
+            return ScanResult.PREAMBLE_LEGACY;
+        }
+    }
+
     @SuppressLint("NewApi")
     private static @SessionCallback.FailureCode int
             convertHalToFrameworkUsdConfigErrorCode(int errorCode) {
@@ -821,10 +865,14 @@ class SupplicantStaIfaceCallbackAidlImpl extends ISupplicantStaIfaceCallback.Stu
                         info.prInfo.isEdcaBasedRstaRoleSupported,
                         info.prInfo.isNtbIstaRoleSupported,
                         info.prInfo.isNtbRstaRoleSupported,
-                        info.prInfo.maxSupportedPacketBandwidthEdcaBased,
-                        info.prInfo.maxSupportedPreambleEdcaBased,
-                        info.prInfo.maxSupportedPacketBandwidthNtb,
-                        info.prInfo.maxSupportedPreambleNtb,
+                        halRttBwToFrameworkChannelWidth(
+                                info.prInfo.maxSupportedPacketBandwidthEdcaBased),
+                        halRttPreambleToFrameworkPreamble(
+                                info.prInfo.maxSupportedPreambleEdcaBased),
+                        halRttBwToFrameworkChannelWidth(
+                                info.prInfo.maxSupportedPacketBandwidthNtb),
+                        halRttPreambleToFrameworkPreamble(
+                                info.prInfo.maxSupportedPreambleNtb),
                         info.prInfo.is6GHzSupported
                 );
             }

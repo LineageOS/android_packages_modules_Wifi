@@ -17,6 +17,7 @@
 package android.net.wifi.rtt;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -108,7 +109,7 @@ public final class RangingRequest implements Parcelable {
     @FlaggedApi(Flags.FLAG_SECURE_RANGING)
     public static final int SECURITY_MODE_SECURE_AUTH = 2;
 
-    /** @hide */
+    @Hide
     @IntDef(prefix = {"SECURITY_MODE_"}, value = {SECURITY_MODE_OPEN, SECURITY_MODE_OPPORTUNISTIC,
             SECURITY_MODE_SECURE_AUTH})
     @Retention(RetentionPolicy.SOURCE)
@@ -153,13 +154,13 @@ public final class RangingRequest implements Parcelable {
         return MAX_RTT_BURST_SIZE;
     }
 
-    /** @hide */
+    @Hide
     public final List<ResponderConfig> mRttPeers;
 
-    /** @hide */
+    @Hide
     public final int mRttBurstSize;
 
-    /** @hide */
+    @Hide
     public final int mSecurityMode;
 
     /**
@@ -167,7 +168,7 @@ public final class RangingRequest implements Parcelable {
      */
     private @NonNull List<OuiKeyedData> mVendorData;
 
-    /** @hide */
+    @Hide
     private RangingRequest(List<ResponderConfig> rttPeers, int rttBurstSize,
             @SecurityMode int securityMode, @NonNull List<OuiKeyedData> vendorData) {
         mRttPeers = rttPeers;
@@ -180,8 +181,6 @@ public final class RangingRequest implements Parcelable {
      * Returns the list of RTT capable responding peers.
      *
      * @return the list of RTT capable responding peers in a common system representation
-     *
-     * @hide
      */
     @SystemApi
     @NonNull
@@ -213,7 +212,6 @@ public final class RangingRequest implements Parcelable {
      * Builder#setVendorData(List)}
      *
      * @return Vendor configuration data, or empty list if it does not exist.
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     @FlaggedApi(Flags.FLAG_ANDROID_V_WIFI_API)
@@ -230,7 +228,6 @@ public final class RangingRequest implements Parcelable {
      * Returns the list of USD peers in this ranging request.
      *
      * @return A list of {@link ResponderConfig} objects representing USD peers.
-     * @hide
      */
     @SystemApi
     @RequiresApi(37)
@@ -275,7 +272,6 @@ public final class RangingRequest implements Parcelable {
         }
     };
 
-    /** @hide */
     @Override
     public String toString() {
         StringJoiner sj = new StringJoiner(", ", "RangingRequest: mRttPeers=[", "]");
@@ -288,7 +284,7 @@ public final class RangingRequest implements Parcelable {
         return sj.toString();
     }
 
-    /** @hide */
+    @Hide
     public void enforceValidity(boolean awareSupported) {
         if (mRttPeers.size() > MAX_PEERS) {
             throw new IllegalArgumentException(
@@ -325,15 +321,14 @@ public final class RangingRequest implements Parcelable {
          * {@link #getMaxRttBurstSize()} inclusively, or a
          * {@link java.lang.IllegalArgumentException} will be thrown.
          *
-         * Note: RTT burst size is applicable to IEEE 802.11mc, and for one special case it is
-         * also applicable to IEEE 802.11az to generate multiple NTB ranging requests per
-         * measurement. It is applicable for IEEE 802.11az based ranging requests when MIMO is
-         * not available, with the transmit and receive spatial streams between the initiator and
-         * responder station is equal to 1. See
-         * {@link RangingResult#get80211azNumberOfRxSpatialStreams()} and
-         * {@link RangingResult#get80211azNumberOfTxSpatialStreams()}.
+         * Note: RTT burst size is primarily applicable to IEEE 802.11mc, but it can also
+         * be used with IEEE 802.11az to generate multiple NTB ranging requests per
+         * measurement. This is used when multiple very rapid range measurements are
+         * needed to improve accuracy during motion, without the overhead of a new
+         * application level ranging request.
          *
-         * @param rttBurstSize The number of FTM packets used to estimate a range.
+         * @param rttBurstSize The number of FTM packets, or NTB repetitions, used to estimate
+         * a range.
          * @return The builder to facilitate chaining
          * {@code builder.setXXX(..).setXXX(..)}.
          */
@@ -623,7 +618,6 @@ public final class RangingRequest implements Parcelable {
          * @param secureRangingConfig The {@link SecureRangingConfig} for the ranging session.
          * @return The builder to facilitate chaining
          *         {@code builder.setXXX(..).setXXX(..)}.
-         * @hide
          */
         @SystemApi
         @RequiresApi(37)
@@ -654,7 +648,6 @@ public final class RangingRequest implements Parcelable {
          * @param vendorData List of {@link OuiKeyedData} containing the vendor-provided
          *     configuration data. Note that multiple elements with the same OUI are allowed.
          * @return Builder for chaining.
-         * @hide
          */
         @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
         @FlaggedApi(Flags.FLAG_ANDROID_V_WIFI_API)

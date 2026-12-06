@@ -117,8 +117,8 @@ public class HalDeviceManager {
     /**
      * Public API for querying interfaces from the HalDeviceManager.
      *
-     * TODO (b/256648410): Consider replacing these values with WifiChip.IFACE_TYPE_
-     *                     to avoid duplication.
+     * These constants duplicate WifiChip.IFACE_CONCURRENCY_TYPE_ but are maintained
+     * for framework-wide compatibility. See b/256648410 for context.
      */
     public static final int HDM_CREATE_IFACE_STA = 0;
     public static final int HDM_CREATE_IFACE_AP = 1;
@@ -172,8 +172,11 @@ public class HalDeviceManager {
                                 WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)) {
                         return;
                     }
-                    NetworkInfo networkInfo =
-                            intent.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO);
+                    NetworkInfo networkInfo = SdkLevel.isAtLeastT()
+                            ? intent.getParcelableExtra(
+                                    WifiP2pManager.EXTRA_NETWORK_INFO,
+                                    NetworkInfo.class)
+                            : intent.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO);
                     mIsP2pConnected = networkInfo != null
                             && networkInfo.getDetailedState()
                                     == NetworkInfo.DetailedState.CONNECTED;
@@ -2201,6 +2204,23 @@ public class HalDeviceManager {
                 existingRequestorWs.getRequestorWsPriority();
         if (!SdkLevel.isAtLeastS()) {
             return allowedToDeleteForR(requestedCreateType, existingCreateType);
+        }
+
+        // If the existing STA interface is a "zombie" (its associated
+        // ConcreteClientModeManager is no longer active in ActiveModeWarden),
+        // allow it to be deleted to make room for any new request.
+        if (existingCreateType == HDM_CREATE_IFACE_STA) {
+            ConcreteClientModeManager cmm = mClientModeManagers.get(existingIfaceInfo.name);
+            if (cmm != null) {
+                ActiveModeWarden warden = mWifiInjector.getActiveModeWarden();
+                if (warden != null) {
+                    if (!warden.getClientModeManagers().contains(cmm)) {
+                        Log.i(TAG, "Allowed to delete zombie STA: "
+                                + existingIfaceInfo.name);
+                        return true;
+                    }
+                }
+            }
         }
 
         // Special case to let other requesters delete secondary internet STAs

@@ -16,6 +16,8 @@
 
 package com.android.server.wifi;
 
+import static android.net.wifi.WifiUsabilityStatsEntry.SCORER_TYPE_VELOCITY;
+
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -72,6 +74,7 @@ public class VelocityBasedConnectedScorerTest extends WifiBaseTest {
     @Mock WifiGlobals mMockWifiGlobals;
     @Mock ConnectedScorerHelper mMockConnectedScorerHelper;
     @Mock WifiConnectivityManager mMockWifiConnectivityManager;
+    @Mock ActiveModeWarden mMockActiveModeWarden;
     @Spy private MockResources mResources = new MockResources();
 
     private int setupIntegerResource(int resourceName, int value) {
@@ -108,7 +111,7 @@ public class VelocityBasedConnectedScorerTest extends WifiBaseTest {
         mVelocityBasedConnectedScorer = new VelocityBasedConnectedScorer(scoringParams,
                 mMockWifiGlobals,
                 new ConnectedScorerHelper(scoringParams, mMockWifiGlobals,
-                        mMockWifiConnectivityManager));
+                        mMockWifiConnectivityManager, mMockActiveModeWarden));
         mVelocityBasedConnectedScorerWithMockHelper = new VelocityBasedConnectedScorer(
             scoringParams, mMockWifiGlobals, mMockConnectedScorerHelper);
     }
@@ -188,6 +191,24 @@ public class VelocityBasedConnectedScorerTest extends WifiBaseTest {
         assertTrue(scoreResult.score() < ConnectedScorer.WIFI_SECONDARY_TRANSITION_SCORE);
         assertTrue(scoreResult.adjustedScore() < ConnectedScorer.WIFI_SECONDARY_TRANSITION_SCORE);
         assertFalse(scoreResult.isWifiUsable());
+    }
+
+    @Test
+    public void generateScoreResult_setsScorerName() {
+        ConnectedScoreResult scoreResult =
+                mVelocityBasedConnectedScorerWithMockHelper.generateScoreResult(
+                        mWifiInfo, null, mClock.getWallClockMillis(), true);
+
+        assertEquals(scoreResult.scorerName(), VelocityBasedConnectedScorer.TAG);
+    }
+
+    @Test
+    public void generateScoreResult_setsScorerType() {
+        ConnectedScoreResult scoreResult =
+                mVelocityBasedConnectedScorerWithMockHelper.generateScoreResult(
+                        mWifiInfo, null, mClock.getWallClockMillis(), true);
+
+        assertEquals(scoreResult.scorerType(), SCORER_TYPE_VELOCITY);
     }
 
     @Test

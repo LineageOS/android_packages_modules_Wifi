@@ -79,6 +79,25 @@ package android.net.wifi {
     field @FlaggedApi("com.android.wifi.flags.softap_disconnect_reason") public static final int REASON_UNSUPPORTED_RSN_IE_VERSION = 21; // 0x15
   }
 
+  @FlaggedApi("com.android.wifi.flags.wificond_replacement_apis") public final class DeviceWiphyCapabilities implements android.os.Parcelable {
+    method public int describeContents();
+    method public int getMaxNumberAkms();
+    method public int getMaxNumberRxSpatialStreams();
+    method public int getMaxNumberTxSpatialStreams();
+    method @NonNull public int[] getSupportedChannelWidths();
+    method public void writeToParcel(@NonNull android.os.Parcel, int);
+    field @NonNull public static final android.os.Parcelable.Creator<android.net.wifi.DeviceWiphyCapabilities> CREATOR;
+  }
+
+  @FlaggedApi("com.android.wifi.flags.wificond_replacement_apis") public static final class DeviceWiphyCapabilities.Builder {
+    ctor public DeviceWiphyCapabilities.Builder();
+    method @NonNull public android.net.wifi.DeviceWiphyCapabilities build();
+    method @NonNull public android.net.wifi.DeviceWiphyCapabilities.Builder setMaxNumberAkms(int);
+    method @NonNull public android.net.wifi.DeviceWiphyCapabilities.Builder setMaxNumberRxSpatialStreams(int);
+    method @NonNull public android.net.wifi.DeviceWiphyCapabilities.Builder setMaxNumberTxSpatialStreams(int);
+    method @NonNull public android.net.wifi.DeviceWiphyCapabilities.Builder setSupportedChannelWidths(@NonNull int[]);
+  }
+
   public abstract class EasyConnectStatusCallback {
     ctor public EasyConnectStatusCallback();
     method public void onBootstrapUriGenerated(@NonNull android.net.Uri);
@@ -570,10 +589,19 @@ package android.net.wifi {
     method public int describeContents();
     method public int getFailureReason();
     method @Nullable public String getIface();
+    method @FlaggedApi("com.android.wifi.flags.softap_traffic_monitor") public int getReason();
     method public int getState();
     method @Nullable public android.net.TetheringManager.TetheringRequest getTetheringRequest();
     method public void writeToParcel(@NonNull android.os.Parcel, int);
     field @NonNull public static final android.os.Parcelable.Creator<android.net.wifi.SoftApState> CREATOR;
+  }
+
+  @FlaggedApi("com.android.wifi.flags.wificond_replacement_apis") public final class TxPacketCounters implements android.os.Parcelable {
+    method public int describeContents();
+    method @FlaggedApi("com.android.wifi.flags.wificond_replacement_apis") public int getTxPacketFailed();
+    method @FlaggedApi("com.android.wifi.flags.wificond_replacement_apis") public int getTxPacketSucceeded();
+    method public void writeToParcel(@NonNull android.os.Parcel, int);
+    field @NonNull public static final android.os.Parcelable.Creator<android.net.wifi.TxPacketCounters> CREATOR;
   }
 
   @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") public final class UriParserResults implements android.os.Parcelable {
@@ -596,7 +624,7 @@ package android.net.wifi {
     field @NonNull public static final android.os.Parcelable.Creator<android.net.wifi.WifiClient> CREATOR;
   }
 
-  @FlaggedApi("com.android.wifi.flags.un_deprecated_wificonfiguration") public class WifiConfiguration implements android.os.Parcelable {
+  public class WifiConfiguration implements android.os.Parcelable {
     method @NonNull public java.util.Set<String> getAllNetworkKeys();
     method public int getAuthType();
     method @Nullable public java.util.List<android.net.MacAddress> getBssidAllowlist();
@@ -667,7 +695,7 @@ package android.net.wifi {
     field public boolean useExternalScores;
   }
 
-  @FlaggedApi("com.android.wifi.flags.un_deprecated_wificonfiguration") public static class WifiConfiguration.NetworkSelectionStatus {
+  public static class WifiConfiguration.NetworkSelectionStatus {
     method public int getDisableReasonCounter(int);
     method public long getDisableTime();
     method public static int getMaxNetworkSelectionDisableReason();
@@ -696,7 +724,7 @@ package android.net.wifi {
     field public static final int NETWORK_SELECTION_TEMPORARY_DISABLED = 1; // 0x1
   }
 
-  @FlaggedApi("com.android.wifi.flags.un_deprecated_wificonfiguration") public static final class WifiConfiguration.NetworkSelectionStatus.Builder {
+  public static final class WifiConfiguration.NetworkSelectionStatus.Builder {
     ctor public WifiConfiguration.NetworkSelectionStatus.Builder();
     method @NonNull public android.net.wifi.WifiConfiguration.NetworkSelectionStatus build();
     method @NonNull public android.net.wifi.WifiConfiguration.NetworkSelectionStatus.Builder setNetworkSelectionDisableReason(int);
@@ -706,8 +734,8 @@ package android.net.wifi {
   public final class WifiConnectedSessionInfo implements android.os.Parcelable {
     method public int describeContents();
     method public int getSessionId();
-    method @FlaggedApi("com.android.wifi.flags.feed_more_data_to_external_scorer") public boolean isCarrierNetwork();
-    method @FlaggedApi("com.android.wifi.flags.feed_more_data_to_external_scorer") public boolean isPreEvaluationActive();
+    method public boolean isCarrierNetwork();
+    method public boolean isPreEvaluationActive();
     method public boolean isUserSelected();
     method public void writeToParcel(@NonNull android.os.Parcel, int);
     field @NonNull public static final android.os.Parcelable.Creator<android.net.wifi.WifiConnectedSessionInfo> CREATOR;
@@ -716,8 +744,8 @@ package android.net.wifi {
   public static final class WifiConnectedSessionInfo.Builder {
     ctor public WifiConnectedSessionInfo.Builder(int);
     method @NonNull public android.net.wifi.WifiConnectedSessionInfo build();
-    method @FlaggedApi("com.android.wifi.flags.feed_more_data_to_external_scorer") @NonNull public android.net.wifi.WifiConnectedSessionInfo.Builder setCarrierNetwork(boolean);
-    method @FlaggedApi("com.android.wifi.flags.feed_more_data_to_external_scorer") @NonNull public android.net.wifi.WifiConnectedSessionInfo.Builder setPreEvaluationActive(boolean);
+    method @NonNull public android.net.wifi.WifiConnectedSessionInfo.Builder setCarrierNetwork(boolean);
+    method @NonNull public android.net.wifi.WifiConnectedSessionInfo.Builder setPreEvaluationActive(boolean);
     method @NonNull public android.net.wifi.WifiConnectedSessionInfo.Builder setUserSelected(boolean);
   }
 
@@ -766,11 +794,11 @@ package android.net.wifi {
     field public static final int INVALID_RSSI = -127; // 0xffffff81
   }
 
-  @RestrictedForEnvironment(environments=android.annotation.RestrictedForEnvironment.ENVIRONMENT_SDK_RUNTIME, from=android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) public class WifiManager {
+  @RestrictedForEnvironment(environments="SDK Runtime", from=android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) public class WifiManager {
     method @FlaggedApi("com.android.wifi.flags.local_only_disconnect_reason") @RequiresPermission(allOf={android.Manifest.permission.ACCESS_WIFI_STATE, android.Manifest.permission.REQUEST_COMPANION_PROFILE_AUTOMOTIVE_PROJECTION}) public void addLocalOnlyDisconnectionStatusListener(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.LocalOnlyDisconnectionStatusListener);
     method @RequiresPermission(android.Manifest.permission.WIFI_UPDATE_USABILITY_STATS_SCORE) public void addOnWifiUsabilityStatsListener(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.OnWifiUsabilityStatsListener);
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void addQosPolicies(@NonNull java.util.List<android.net.wifi.QosPolicyParams>, @NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<java.util.List<Integer>>);
-    method @FlaggedApi("com.android.wifi.flags.restrict_autojoin_callback_api") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void addRestrictAutoJoinToSubscriptionIdCallback(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.RestrictAutoJoinToSubscriptionIdCallback);
+    method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void addRestrictAutoJoinToSubscriptionIdCallback(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.RestrictAutoJoinToSubscriptionIdCallback);
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void addWifiLowLatencyLockListener(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.WifiLowLatencyLockListener);
     method @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void addWifiNetworkStateChangedListener(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.WifiNetworkStateChangedListener);
     method @RequiresPermission(android.Manifest.permission.ACCESS_WIFI_STATE) public void addWifiVerboseLoggingStatusChangedListener(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.WifiVerboseLoggingStatusChangedListener);
@@ -784,13 +812,14 @@ package android.net.wifi {
     method @Deprecated @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD, android.Manifest.permission.NETWORK_STACK}) public void disable(int, @Nullable android.net.wifi.WifiManager.ActionListener);
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_STACK}) public void disableEphemeralNetwork(@NonNull String);
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") @RequiresPermission(anyOf={android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void disableMscs();
+    method @FlaggedApi("com.android.wifi.flags.disallow_suggested_network_as_package") @RequiresPermission(android.Manifest.permission.NETWORK_STACK) public void disallowCurrentSuggestedNetworkAsPackage(@NonNull String, @NonNull android.net.wifi.BlockingOption);
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") @RequiresPermission(anyOf={android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void enableMscs(@NonNull android.net.wifi.MscsParams);
     method @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void factoryReset();
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD, android.Manifest.permission.NETWORK_STACK}) public void forget(int, @Nullable android.net.wifi.WifiManager.ActionListener);
     method @NonNull @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public java.util.List<android.util.Pair<android.net.wifi.WifiConfiguration, java.util.Map<Integer, java.util.List<android.net.wifi.ScanResult>>>> getAllMatchingWifiConfigs(@NonNull java.util.List<android.net.wifi.ScanResult>);
-    method @FlaggedApi("com.android.wifi.flags.autojoin_restriction_security_types_api") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void getAutojoinDisallowedSecurityTypes(@NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<int[]>);
+    method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void getAutojoinDisallowedSecurityTypes(@NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<int[]>);
     method @NonNull public java.util.List<android.security.advancedprotection.AdvancedProtectionFeature> getAvailableAdvancedProtectionFeatures();
-    method @FlaggedApi("com.android.wifi.flags.get_bssid_blocklist_api") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void getBssidBlocklist(@NonNull java.util.List<android.net.wifi.WifiSsid>, @NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<java.util.List<android.net.MacAddress>>);
+    method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void getBssidBlocklist(@NonNull java.util.List<android.net.wifi.WifiSsid>, @NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<java.util.List<android.net.MacAddress>>);
     method @Nullable @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.ACCESS_COARSE_LOCATION}) public String getCountryCode();
     method @Nullable @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public android.net.Network getCurrentNetwork();
     method public static int getEasyConnectMaxAllowedResponderDeviceInfoLength();
@@ -810,7 +839,7 @@ package android.net.wifi {
     method @Nullable @RequiresPermission(allOf={android.Manifest.permission.NEARBY_WIFI_DEVICES, android.Manifest.permission.ACCESS_WIFI_STATE, android.Manifest.permission.READ_WIFI_CREDENTIAL}, conditional=true) public android.net.wifi.WifiConfiguration getPrivilegedConnectedNetwork();
     method @NonNull @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.OVERRIDE_WIFI_CONFIG}) public android.net.wifi.SoftApConfiguration getSoftApConfiguration();
     method @NonNull @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}, conditional=true) public java.util.Set<android.net.wifi.WifiSsid> getSsidsAllowlist();
-    method @FlaggedApi("com.android.wifi.flags.get_supported_interface_names") @RequiresPermission(android.Manifest.permission.MANAGE_WIFI_INTERFACES) public void getSupportedInterfaceNames(@NonNull java.util.concurrent.Executor, @NonNull android.os.OutcomeReceiver<java.util.List<String>, Exception>);
+    method @RequiresPermission(android.Manifest.permission.MANAGE_WIFI_INTERFACES) public void getSupportedInterfaceNames(@NonNull java.util.concurrent.Executor, @NonNull android.os.OutcomeReceiver<java.util.List<String>, Exception>);
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") @RequiresPermission(android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION) public void getSupportedSimultaneousBandCombinations(@NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<java.util.List<int[]>>);
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") @RequiresPermission(android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION) public void getTwtCapabilities(@NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<android.os.Bundle>);
     method public int getVerboseLoggingLevel();
@@ -834,14 +863,18 @@ package android.net.wifi {
     method @RequiresPermission(android.Manifest.permission.MANAGE_DEVICE_ADMINS) public void notifyMinimumRequiredWifiSecurityLevelChanged(int);
     method @RequiresPermission(android.Manifest.permission.MANAGE_DEVICE_ADMINS) public void notifyWifiSsidPolicyChanged(@NonNull android.app.admin.WifiSsidPolicy);
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") public void queryD2dAllowedWhenInfraStaDisabled(@NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<Boolean>);
+    method @FlaggedApi("com.android.wifi.flags.wificond_replacement_apis") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void queryDeviceWiphyCapabilities(@NonNull java.util.concurrent.Executor, @NonNull android.os.OutcomeReceiver<android.net.wifi.DeviceWiphyCapabilities, Exception>);
     method @Nullable @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void queryLastConfiguredTetheredApPassphraseSinceBoot(@NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<String>);
     method @FlaggedApi("com.android.wifi.flags.get_config_empty_reason") @RequiresPermission(allOf={android.Manifest.permission.NEARBY_WIFI_DEVICES, android.Manifest.permission.READ_WIFI_CREDENTIAL}) public void queryPrivilegedConfiguredNetworks(@NonNull java.util.concurrent.Executor, @NonNull android.os.OutcomeReceiver<java.util.List<android.net.wifi.WifiConfiguration>, Exception>);
+    method @FlaggedApi("com.android.wifi.flags.wificond_replacement_apis") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void querySignalPoll(@NonNull java.util.concurrent.Executor, @NonNull android.os.OutcomeReceiver<android.net.wifi.WifiSignalPollResults, Exception>);
+    method @FlaggedApi("com.android.wifi.flags.wificond_replacement_apis") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void queryTxPacketCounters(@NonNull java.util.concurrent.Executor, @NonNull android.os.OutcomeReceiver<android.net.wifi.TxPacketCounters, Exception>);
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void queryWepAllowed(@NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<Boolean>);
-    method @FlaggedApi("com.android.wifi.flags.refresh_mac_randomization_api") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void refreshMacRandomization(@IntRange(from=0) int);
+    method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void refreshMacRandomization(@IntRange(from=0) int);
     method @RequiresPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) public void registerActiveCountryCodeChangedCallback(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.ActiveCountryCodeChangedCallback);
     method @RequiresPermission(android.Manifest.permission.WIFI_ACCESS_COEX_UNSAFE_CHANNELS) public void registerCoexCallback(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.CoexCallback);
     method @RequiresPermission(android.Manifest.permission.NEARBY_WIFI_DEVICES) public void registerLocalOnlyHotspotSoftApCallback(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.SoftApCallback);
     method @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void registerNetworkRequestMatchCallback(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.NetworkRequestMatchCallback);
+    method @FlaggedApi("com.android.wifi.flags.wificond_replacement_apis") @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void registerScanResultInterceptor(@NonNull android.net.wifi.WifiScanResultInterceptor);
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.net.NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK, android.Manifest.permission.OVERRIDE_WIFI_CONFIG}) public void registerSoftApCallback(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.SoftApCallback);
     method @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void registerTrafficStateCallback(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.WifiManager.TrafficStateCallback);
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void removeAllQosPolicies();
@@ -849,7 +882,7 @@ package android.net.wifi {
     method @FlaggedApi("com.android.wifi.flags.local_only_disconnect_reason") @RequiresPermission(allOf={android.Manifest.permission.ACCESS_WIFI_STATE, android.Manifest.permission.REQUEST_COMPANION_PROFILE_AUTOMOTIVE_PROJECTION}) public void removeLocalOnlyDisconnectionStatusListener(@NonNull android.net.wifi.WifiManager.LocalOnlyDisconnectionStatusListener);
     method @RequiresPermission(android.Manifest.permission.WIFI_UPDATE_USABILITY_STATS_SCORE) public void removeOnWifiUsabilityStatsListener(@NonNull android.net.wifi.WifiManager.OnWifiUsabilityStatsListener);
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void removeQosPolicies(@NonNull int[]);
-    method @FlaggedApi("com.android.wifi.flags.restrict_autojoin_callback_api") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void removeRestrictAutoJoinToSubscriptionIdCallback(@NonNull android.net.wifi.WifiManager.RestrictAutoJoinToSubscriptionIdCallback);
+    method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void removeRestrictAutoJoinToSubscriptionIdCallback(@NonNull android.net.wifi.WifiManager.RestrictAutoJoinToSubscriptionIdCallback);
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") public void removeWifiLowLatencyLockListener(@NonNull android.net.wifi.WifiManager.WifiLowLatencyLockListener);
     method public void removeWifiNetworkStateChangedListener(@NonNull android.net.wifi.WifiManager.WifiNetworkStateChangedListener);
     method @RequiresPermission(android.Manifest.permission.ACCESS_WIFI_STATE) public void removeWifiVerboseLoggingStatusChangedListener(@NonNull android.net.wifi.WifiManager.WifiVerboseLoggingStatusChangedListener);
@@ -863,7 +896,7 @@ package android.net.wifi {
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void retrieveWifiBackupData(@NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<byte[]>);
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD, android.Manifest.permission.NETWORK_STACK}) public void save(@NonNull android.net.wifi.WifiConfiguration, @Nullable android.net.wifi.WifiManager.ActionListener);
     method @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void setAutoWakeupEnabled(boolean);
-    method @FlaggedApi("com.android.wifi.flags.autojoin_restriction_security_types_api") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void setAutojoinDisallowedSecurityTypes(@NonNull int[]);
+    method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void setAutojoinDisallowedSecurityTypes(@NonNull int[]);
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD, android.Manifest.permission.NETWORK_CARRIER_PROVISIONING}) public void setCarrierNetworkOffloadEnabled(int, boolean, boolean);
     method @RequiresPermission(android.Manifest.permission.WIFI_UPDATE_COEX_UNSAFE_CHANNELS) public void setCoexUnsafeChannels(@NonNull java.util.List<android.net.wifi.CoexUnsafeChannel>, int);
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void setD2dAllowedWhenInfraStaDisabled(boolean);
@@ -880,8 +913,9 @@ package android.net.wifi {
     method @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void setPasspointMeteredOverride(@NonNull String, int);
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") @RequiresPermission(anyOf={android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION, android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_SETUP_WIZARD}) public void setPnoScanState(int);
     method @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void setScanAlwaysAvailable(boolean);
+    method @FlaggedApi("com.android.wifi.flags.scan_mac_randomization_setting") @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void setScanMacRandomizationEnabled(boolean);
     method @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void setScanThrottleEnabled(boolean);
-    method @FlaggedApi("com.android.wifi.flags.wifi_pno_scan_schedule_api") @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void setScreenOffScanSchedule(@Nullable android.net.wifi.WifiManager.ScreenOffScanSchedule);
+    method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void setScreenOffScanSchedule(@Nullable android.net.wifi.WifiManager.ScreenOffScanSchedule);
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}) public void setScreenOnScanSchedule(@Nullable java.util.List<android.net.wifi.WifiManager.ScreenOnScanSchedule>);
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.OVERRIDE_WIFI_CONFIG}) public boolean setSoftApConfiguration(@NonNull android.net.wifi.SoftApConfiguration);
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}, conditional=true) public void setSsidsAllowlist(@NonNull java.util.Set<android.net.wifi.WifiSsid>);
@@ -911,11 +945,12 @@ package android.net.wifi {
     method @RequiresPermission(android.Manifest.permission.WIFI_ACCESS_COEX_UNSAFE_CHANNELS) public void unregisterCoexCallback(@NonNull android.net.wifi.WifiManager.CoexCallback);
     method @RequiresPermission(android.Manifest.permission.NEARBY_WIFI_DEVICES) public void unregisterLocalOnlyHotspotSoftApCallback(@NonNull android.net.wifi.WifiManager.SoftApCallback);
     method @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void unregisterNetworkRequestMatchCallback(@NonNull android.net.wifi.WifiManager.NetworkRequestMatchCallback);
+    method @FlaggedApi("com.android.wifi.flags.wificond_replacement_apis") @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void unregisterScanResultInterceptor(@NonNull android.net.wifi.WifiScanResultInterceptor);
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.net.NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK, android.Manifest.permission.OVERRIDE_WIFI_CONFIG}) public void unregisterSoftApCallback(@NonNull android.net.wifi.WifiManager.SoftApCallback);
     method @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void unregisterTrafficStateCallback(@NonNull android.net.wifi.WifiManager.TrafficStateCallback);
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_STACK, android.net.NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK}) public void updateInterfaceIpState(@Nullable String, int);
     method @RequiresPermission(android.Manifest.permission.WIFI_UPDATE_USABILITY_STATS_SCORE) public void updateWifiUsabilityScore(int, int, int);
-    field public static final String ACTION_LINK_CONFIGURATION_CHANGED = "android.net.wifi.LINK_CONFIGURATION_CHANGED";
+    field @Deprecated @FlaggedApi("com.android.wifi.flags.deprecate_action_link_configuration_changed") public static final String ACTION_LINK_CONFIGURATION_CHANGED = "android.net.wifi.LINK_CONFIGURATION_CHANGED";
     field @RequiresPermission(android.Manifest.permission.NETWORK_CARRIER_PROVISIONING) public static final String ACTION_NETWORK_SETTINGS_RESET = "android.net.wifi.action.NETWORK_SETTINGS_RESET";
     field public static final String ACTION_PASSPOINT_LAUNCH_OSU_VIEW = "android.net.wifi.action.PASSPOINT_LAUNCH_OSU_VIEW";
     field @RequiresPermission(android.Manifest.permission.NETWORK_CARRIER_PROVISIONING) public static final String ACTION_REFRESH_USER_PROVISIONING = "android.net.wifi.action.REFRESH_USER_PROVISIONING";
@@ -927,7 +962,7 @@ package android.net.wifi {
     field public static final int API_CONNECT_CONFIG = 13; // 0xd
     field public static final int API_CONNECT_NETWORK_ID = 14; // 0xe
     field public static final int API_DISABLE_NETWORK = 15; // 0xf
-    field @FlaggedApi("com.android.wifi.flags.last_caller_26q2") public static final int API_DISCONNECT = 39; // 0x27
+    field public static final int API_DISCONNECT = 39; // 0x27
     field public static final int API_ENABLE_NETWORK = 16; // 0x10
     field public static final int API_FORGET = 17; // 0x11
     field public static final int API_P2P_CANCEL_CONNECT = 26; // 0x1a
@@ -948,7 +983,7 @@ package android.net.wifi {
     field public static final int API_SET_NETWORK_SELECTION_CONFIG = 8; // 0x8
     field public static final int API_SET_ONE_SHOT_SCREEN_ON_CONNECTIVITY_SCAN_DELAY = 7; // 0x7
     field @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") public static final int API_SET_PNO_SCAN_ENABLED = 36; // 0x24
-    field @FlaggedApi("com.android.wifi.flags.wifi_pno_scan_schedule_api") public static final int API_SET_PNO_SCAN_SCHEDULE = 38; // 0x26
+    field public static final int API_SET_PNO_SCAN_SCHEDULE = 38; // 0x26
     field public static final int API_SET_SCAN_SCHEDULE = 6; // 0x6
     field public static final int API_SET_TDLS_ENABLED = 34; // 0x22
     field public static final int API_SET_TDLS_ENABLED_WITH_MAC_ADDRESS = 35; // 0x23
@@ -1012,6 +1047,10 @@ package android.net.wifi {
     field public static final int QOS_REQUEST_STATUS_TRACKING = 0; // 0x0
     field public static final int SAP_CLIENT_BLOCK_REASON_CODE_BLOCKED_BY_USER = 0; // 0x0
     field public static final int SAP_CLIENT_BLOCK_REASON_CODE_NO_MORE_STAS = 1; // 0x1
+    field @FlaggedApi("com.android.wifi.flags.softap_traffic_monitor") public static final int SAP_DISABLE_REASON_CODE_GENERAL = 4; // 0x4
+    field @FlaggedApi("com.android.wifi.flags.softap_traffic_monitor") public static final int SAP_DISABLE_REASON_CODE_IDLE_SESSION = 6; // 0x6
+    field @FlaggedApi("com.android.wifi.flags.softap_traffic_monitor") public static final int SAP_DISABLE_REASON_CODE_INACTIVE_SESSION = 5; // 0x5
+    field @FlaggedApi("com.android.wifi.flags.softap_traffic_monitor") public static final int SAP_DISABLE_REASON_CODE_INTERFACE_ERROR = 7; // 0x7
     field public static final int SAP_START_FAILURE_GENERAL = 0; // 0x0
     field public static final int SAP_START_FAILURE_NO_CHANNEL = 1; // 0x1
     field public static final int SAP_START_FAILURE_UNSUPPORTED_CONFIGURATION = 2; // 0x2
@@ -1100,7 +1139,7 @@ package android.net.wifi {
     field public static final int REMOVE_PNO_CALLBACK_UNREGISTERED = 2; // 0x2
   }
 
-  @FlaggedApi("com.android.wifi.flags.restrict_autojoin_callback_api") public static interface WifiManager.RestrictAutoJoinToSubscriptionIdCallback {
+  public static interface WifiManager.RestrictAutoJoinToSubscriptionIdCallback {
     method public void onRestrictionStarted(int);
     method public void onRestrictionsStopped();
   }
@@ -1110,19 +1149,19 @@ package android.net.wifi {
     method public void notifyScoreUpdate(int, int);
     method public default void notifyStatusUpdate(int, boolean);
     method public default void requestNudOperation(int);
-    method @FlaggedApi("com.android.wifi.flags.feed_more_data_to_external_scorer") public default void setPreEvaluationEnabled(boolean);
+    method public default void setPreEvaluationEnabled(boolean);
     method public void triggerUpdateOfWifiUsabilityStats(int);
-    method @FlaggedApi("com.android.wifi.flags.feed_more_data_to_external_scorer") public default void unblockAllBssids();
+    method public default void unblockAllBssids();
   }
 
-  @FlaggedApi("com.android.wifi.flags.wifi_pno_scan_schedule_api") public static class WifiManager.ScreenOffScanSchedule {
+  public static class WifiManager.ScreenOffScanSchedule {
     method @NonNull public java.time.Duration getMovingScanInterval();
     method public int getScanIterations();
     method public int getScanMultiplier();
     method @NonNull public java.time.Duration getStationaryScanInterval();
   }
 
-  @FlaggedApi("com.android.wifi.flags.wifi_pno_scan_schedule_api") public static final class WifiManager.ScreenOffScanSchedule.Builder {
+  public static final class WifiManager.ScreenOffScanSchedule.Builder {
     ctor public WifiManager.ScreenOffScanSchedule.Builder();
     method @NonNull public android.net.wifi.WifiManager.ScreenOffScanSchedule build();
     method @NonNull public android.net.wifi.WifiManager.ScreenOffScanSchedule.Builder setMovingScanInterval(@NonNull java.time.Duration);
@@ -1158,7 +1197,7 @@ package android.net.wifi {
   }
 
   public static interface WifiManager.WifiConnectedNetworkScorer {
-    method @FlaggedApi("com.android.wifi.flags.feed_more_data_to_external_scorer") public default void onL3DataStallSuspected(int);
+    method public default void onL3DataStallSuspected(int);
     method public default void onNetworkSwitchAccepted(int, int, @NonNull String);
     method public default void onNetworkSwitchRejected(int, int, @NonNull String);
     method public void onSetScoreUpdateObserver(@NonNull android.net.wifi.WifiManager.ScoreUpdateObserver);
@@ -1245,6 +1284,14 @@ package android.net.wifi {
     method @NonNull @RequiresPermission(android.Manifest.permission.NETWORK_CARRIER_PROVISIONING) public android.net.wifi.WifiNetworkSuggestion.Builder setCarrierId(int);
     method @NonNull public android.net.wifi.WifiNetworkSuggestion.Builder setOemPaid(boolean);
     method @NonNull public android.net.wifi.WifiNetworkSuggestion.Builder setOemPrivate(boolean);
+  }
+
+  @FlaggedApi("com.android.wifi.flags.wificond_replacement_apis") public interface WifiScanResultInterceptor {
+    method @NonNull public java.util.List<android.net.wifi.nl80211.NativeScanResult> interceptScanResults(@NonNull java.util.List<android.net.wifi.nl80211.NativeScanResult>, @NonNull android.os.Bundle);
+    field public static final String EXTRA_PNO_SETTINGS = "android.net.wifi.extra.PNO_SETTINGS";
+    field public static final String EXTRA_SCANNING_PARAM_FREQUENCIES = "android.net.wifi.extra.SCANNING_PARAM_FREQUENCIES";
+    field public static final String EXTRA_SCANNING_PARAM_HIDDEN_SSIDS = "android.net.wifi.extra.SCANNING_PARAM_HIDDEN_SSIDS";
+    field public static final String EXTRA_SCANNING_PARAM_SCAN_TYPE = "android.net.wifi.extra.SCANNING_PARAM_SCAN_TYPE";
   }
 
   public class WifiScanner {
@@ -1415,6 +1462,21 @@ package android.net.wifi {
     field @Deprecated public int unchangedSampleSize;
   }
 
+  @FlaggedApi("com.android.wifi.flags.wificond_replacement_apis") public final class WifiSignalPollResults implements android.os.Parcelable {
+    method public int describeContents();
+    method public int getFrequencyMhz();
+    method public int getFrequencyMhz(int);
+    method public int getRssiDbm();
+    method public int getRssiDbm(int);
+    method public int getRxLinkSpeedMbps();
+    method public int getRxLinkSpeedMbps(int);
+    method public int getTxLinkSpeedMbps();
+    method public int getTxLinkSpeedMbps(int);
+    method public boolean isAvailable(int);
+    method public void writeToParcel(@NonNull android.os.Parcel, int);
+    field @NonNull public static final android.os.Parcelable.Creator<android.net.wifi.WifiSignalPollResults> CREATOR;
+  }
+
   @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") public class WifiUriParser {
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") @NonNull public static android.net.wifi.UriParserResults parseUri(@NonNull String);
   }
@@ -1427,8 +1489,8 @@ package android.net.wifi {
     method @IntRange(from=0xffffffff, to=255) public int getChannelUtilizationRatio();
     method @NonNull public android.net.wifi.WifiUsabilityStatsEntry.ContentionTimeStats getContentionTimeStats(int);
     method @NonNull public android.net.wifi.WifiUsabilityStatsEntry.ContentionTimeStats getContentionTimeStats(int, int);
-    method @FlaggedApi("com.android.wifi.flags.feed_internal_score_to_external_scorer") @IntRange(from=0, to=100) public int getInternalScore();
-    method @FlaggedApi("com.android.wifi.flags.feed_internal_score_to_external_scorer") public int getInternalScorerType();
+    method @IntRange(from=0, to=100) public int getInternalScore();
+    method public int getInternalScorerType();
     method @Nullable public int[] getLinkIds();
     method public int getLinkSpeedMbps();
     method public int getLinkState(int);
@@ -1484,9 +1546,9 @@ package android.net.wifi {
     field public static final int PROBE_STATUS_NO_PROBE = 1; // 0x1
     field public static final int PROBE_STATUS_SUCCESS = 2; // 0x2
     field public static final int PROBE_STATUS_UNKNOWN = 0; // 0x0
-    field @FlaggedApi("com.android.wifi.flags.feed_internal_score_to_external_scorer") public static final int SCORER_TYPE_INVALID = -1; // 0xffffffff
-    field @FlaggedApi("com.android.wifi.flags.feed_internal_score_to_external_scorer") public static final int SCORER_TYPE_ML = 1; // 0x1
-    field @FlaggedApi("com.android.wifi.flags.feed_internal_score_to_external_scorer") public static final int SCORER_TYPE_VELOCITY = 0; // 0x0
+    field public static final int SCORER_TYPE_INVALID = -1; // 0xffffffff
+    field public static final int SCORER_TYPE_ML = 1; // 0x1
+    field public static final int SCORER_TYPE_VELOCITY = 0; // 0x0
     field public static final int WIFI_BANDWIDTH_10_MHZ = 6; // 0x6
     field public static final int WIFI_BANDWIDTH_160_MHZ = 3; // 0x3
     field public static final int WIFI_BANDWIDTH_20_MHZ = 0; // 0x0
@@ -1569,7 +1631,7 @@ package android.net.wifi.aware {
     method public int getDiscoveryWindowWakeInterval24Ghz();
     method public int getDiscoveryWindowWakeInterval5Ghz();
     method public int getMacRandomizationIntervalSeconds();
-    method @FlaggedApi("com.android.wifi.flags.allow_override_max_ndp_session") public int getNdpSessionLimit();
+    method public int getNdpSessionLimit();
     method public int getNumSpatialStreamsInDiscovery();
     method public boolean isDwEarlyTerminationEnabled();
     method public void setDiscoveryBeaconIntervalMillis(@IntRange(from=1) int);
@@ -1577,27 +1639,27 @@ package android.net.wifi.aware {
     method public void setDiscoveryWindowWakeInterval5Ghz(@IntRange(from=0, to=5) int);
     method public void setDwEarlyTerminationEnabled(boolean);
     method public void setMacRandomizationIntervalSeconds(@IntRange(from=1, to=1800) int);
-    method @FlaggedApi("com.android.wifi.flags.allow_override_max_ndp_session") public void setNdpSessionLimit(@IntRange(from=android.net.wifi.aware.AwareParams.NDP_SESSION_LIMIT_UNSET) int);
+    method public void setNdpSessionLimit(@IntRange(from=android.net.wifi.aware.AwareParams.NDP_SESSION_LIMIT_UNSET) int);
     method public void setNumSpatialStreamsInDiscovery(@IntRange(from=1) int);
     method public void writeToParcel(@NonNull android.os.Parcel, int);
     field @NonNull public static final android.os.Parcelable.Creator<android.net.wifi.aware.AwareParams> CREATOR;
-    field @FlaggedApi("com.android.wifi.flags.allow_override_max_ndp_session") public static final int NDP_SESSION_LIMIT_UNSET = 0; // 0x0
+    field public static final int NDP_SESSION_LIMIT_UNSET = 0; // 0x0
     field public static final int UNSET_PARAMETER = -1; // 0xffffffff
   }
 
   public final class Characteristics implements android.os.Parcelable {
     method @FlaggedApi("com.android.ranging.flags.ranging_rtt_enabled") public int getMaxSupportedRangingPacketBandwidth();
     method @FlaggedApi("com.android.ranging.flags.ranging_rtt_enabled") public int getMaxSupportedRxChains();
-    method @FlaggedApi("com.android.wifi.flags.aware_periodic_ranging_intervals") public int getSupportedPeriodicRangingIntervals();
+    method public int getSupportedPeriodicRangingIntervals();
     method @FlaggedApi("com.android.ranging.flags.ranging_rtt_enabled") public boolean isPeriodicRangingSupported();
-    field @FlaggedApi("com.android.wifi.flags.aware_periodic_ranging_intervals") public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_1024TU = 8; // 0x8
-    field @FlaggedApi("com.android.wifi.flags.aware_periodic_ranging_intervals") public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_128TU = 1; // 0x1
-    field @FlaggedApi("com.android.wifi.flags.aware_periodic_ranging_intervals") public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_2048TU = 16; // 0x10
-    field @FlaggedApi("com.android.wifi.flags.aware_periodic_ranging_intervals") public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_256TU = 2; // 0x2
-    field @FlaggedApi("com.android.wifi.flags.aware_periodic_ranging_intervals") public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_4096TU = 32; // 0x20
-    field @FlaggedApi("com.android.wifi.flags.aware_periodic_ranging_intervals") public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_512TU = 4; // 0x4
-    field @FlaggedApi("com.android.wifi.flags.aware_periodic_ranging_intervals") public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_8192TU = 64; // 0x40
-    field @FlaggedApi("com.android.wifi.flags.aware_periodic_ranging_intervals") public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_NONE = 0; // 0x0
+    field public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_1024TU = 8; // 0x8
+    field public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_128TU = 1; // 0x1
+    field public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_2048TU = 16; // 0x10
+    field public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_256TU = 2; // 0x2
+    field public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_4096TU = 32; // 0x20
+    field public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_512TU = 4; // 0x4
+    field public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_8192TU = 64; // 0x40
+    field public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_NONE = 0; // 0x0
     field @FlaggedApi("com.android.ranging.flags.ranging_rtt_enabled") public static final int SUPPORTED_RX_CHAINS_1 = 1; // 0x1
     field @FlaggedApi("com.android.ranging.flags.ranging_rtt_enabled") public static final int SUPPORTED_RX_CHAINS_2 = 2; // 0x2
     field @FlaggedApi("com.android.ranging.flags.ranging_rtt_enabled") public static final int SUPPORTED_RX_CHAINS_3 = 3; // 0x3
@@ -1682,10 +1744,12 @@ package android.net.wifi.aware {
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") @NonNull public android.net.wifi.aware.SubscribeConfig.Builder setVendorData(@NonNull java.util.List<android.net.wifi.OuiKeyedData>);
   }
 
-  @RestrictedForEnvironment(environments=android.annotation.RestrictedForEnvironment.ENVIRONMENT_SDK_RUNTIME, from=android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) public class WifiAwareManager {
+  @RestrictedForEnvironment(environments="SDK Runtime", from=android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) public class WifiAwareManager {
     method @FlaggedApi("com.android.wifi.flags.android_v_wifi_api") @RequiresPermission(allOf={android.Manifest.permission.ACCESS_WIFI_STATE, android.Manifest.permission.CHANGE_WIFI_STATE, android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.NEARBY_WIFI_DEVICES, android.Manifest.permission.MANAGE_WIFI_NETWORK_SELECTION}, conditional=true) public void attach(@NonNull android.net.wifi.aware.ConfigRequest, @NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.aware.AttachCallback, @NonNull android.net.wifi.aware.IdentityChangedListener);
     method @RequiresPermission(allOf={android.Manifest.permission.ACCESS_WIFI_STATE, android.Manifest.permission.CHANGE_WIFI_STATE, android.Manifest.permission.OVERRIDE_WIFI_CONFIG}) public void attachOffload(@NonNull java.util.concurrent.Executor, @NonNull android.net.wifi.aware.AttachCallback);
     method @RequiresPermission(allOf={android.Manifest.permission.CHANGE_WIFI_STATE, android.Manifest.permission.OVERRIDE_WIFI_CONFIG}) public void enableInstantCommunicationMode(boolean);
+    method @FlaggedApi("com.android.wifi.flags.aware_auto_pairing") @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void getPairedDevicesPrivileged(@NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<java.util.Map<String, java.util.List<String>>>);
+    method @FlaggedApi("com.android.wifi.flags.aware_auto_pairing") @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void removePairedDevicePrivileged(@NonNull String, @Nullable String, @NonNull java.util.concurrent.Executor, @NonNull java.util.function.Consumer<Integer>);
     method @RequiresPermission(allOf={android.Manifest.permission.OVERRIDE_WIFI_CONFIG, android.Manifest.permission.CHANGE_WIFI_STATE}) public void setAwareParams(@Nullable android.net.wifi.aware.AwareParams);
     field public static final int WIFI_AWARE_RESUME_INTERNAL_ERROR = 2; // 0x2
     field public static final int WIFI_AWARE_RESUME_INVALID_SESSION = 1; // 0x1
@@ -1813,7 +1877,7 @@ package android.net.wifi.p2p {
     field @NonNull public static final android.os.Parcelable.Creator<android.net.wifi.p2p.WifiP2pGroupList> CREATOR;
   }
 
-  @RestrictedForEnvironment(environments=android.annotation.RestrictedForEnvironment.ENVIRONMENT_SDK_RUNTIME, from=android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) public class WifiP2pManager {
+  @RestrictedForEnvironment(environments="SDK Runtime", from=android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) public class WifiP2pManager {
     method @RequiresPermission(anyOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_STACK, android.Manifest.permission.OVERRIDE_WIFI_CONFIG}) public void deletePersistentGroup(@NonNull android.net.wifi.p2p.WifiP2pManager.Channel, int, @Nullable android.net.wifi.p2p.WifiP2pManager.ActionListener);
     method @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS) public void factoryReset(@NonNull android.net.wifi.p2p.WifiP2pManager.Channel, @Nullable android.net.wifi.p2p.WifiP2pManager.ActionListener);
     method @RequiresPermission(allOf={android.Manifest.permission.NETWORK_SETTINGS, android.Manifest.permission.NETWORK_STACK, android.Manifest.permission.READ_WIFI_CREDENTIAL, android.Manifest.permission.NEARBY_WIFI_DEVICES, android.Manifest.permission.ACCESS_FINE_LOCATION}, conditional=true) public void requestPersistentGroupInfo(@NonNull android.net.wifi.p2p.WifiP2pManager.Channel, @Nullable android.net.wifi.p2p.WifiP2pManager.PersistentGroupInfoListener);
@@ -1970,7 +2034,7 @@ package android.net.wifi.rtt {
     method public boolean getExtraInfoOnAssociationIndication();
   }
 
-  @RestrictedForEnvironment(environments=android.annotation.RestrictedForEnvironment.ENVIRONMENT_SDK_RUNTIME, from=android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) public class WifiRttManager {
+  @RestrictedForEnvironment(environments="SDK Runtime", from=android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) public class WifiRttManager {
     method @RequiresPermission(allOf={android.Manifest.permission.LOCATION_HARDWARE}) public void cancelRanging(@Nullable android.os.WorkSource);
     method @FlaggedApi("com.android.wifi.flags.proximity_ranging") @Nullable @RequiresPermission(android.Manifest.permission.NETWORK_STACK) public android.net.wifi.rtt.ProximityDetectionCharacteristics getProximityDetectionCharacteristics();
     method @FlaggedApi("com.android.wifi.flags.proximity_ranging") @Nullable @RequiresPermission(android.Manifest.permission.NETWORK_STACK) public android.net.MacAddress getProximityDetectionRandomizedMacAddress();

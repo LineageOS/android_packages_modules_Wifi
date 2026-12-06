@@ -18,8 +18,6 @@ package com.android.server.wifi;
 
 import static android.net.wifi.WifiConfiguration.MeteredOverride;
 import static android.net.wifi.WifiUsabilityStatsEntry.SCORER_TYPE_INVALID;
-import static android.net.wifi.WifiUsabilityStatsEntry.SCORER_TYPE_ML;
-import static android.net.wifi.WifiUsabilityStatsEntry.SCORER_TYPE_VELOCITY;
 
 import static com.android.server.wifi.ActiveModeManager.ROLE_CLIENT_PRIMARY;
 import static com.android.server.wifi.proto.WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED;
@@ -41,6 +39,7 @@ import static com.android.server.wifi.proto.WifiStatsLog.SCORER_PREDICTION_RESUL
 import static com.android.server.wifi.proto.WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__SPEED_SUFFICIENT_THROUGHPUT_PREDICTOR_US__TRUE;
 import static com.android.server.wifi.proto.WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__UNUSABLE_EVENT__EVENT_FIRMWARE_ALERT;
 import static com.android.server.wifi.proto.WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__UNUSABLE_EVENT__EVENT_FRAMEWORK_DATA_STALL;
+import static com.android.server.wifi.proto.WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__UNUSABLE_EVENT__EVENT_FRAMEWORK_NEW_DATA_STALL;
 import static com.android.server.wifi.proto.WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__UNUSABLE_EVENT__EVENT_IP_REACHABILITY_LOST;
 import static com.android.server.wifi.proto.WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__UNUSABLE_EVENT__EVENT_NONE;
 import static com.android.server.wifi.proto.WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__WIFI_FRAMEWORK_STATE__FRAMEWORK_STATE_AWAKENING;
@@ -55,8 +54,10 @@ import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.ConnectivityManager;
@@ -108,9 +109,13 @@ import android.util.SparseBooleanArray;
 import android.util.SparseIntArray;
 
 import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.util.Protocol;
+import com.android.modules.utils.build.SdkLevel;
 import com.android.server.wifi.SupplicantStaIfaceHal.StaIfaceReasonCode;
 import com.android.server.wifi.SupplicantStaIfaceHal.StaIfaceStatusCode;
+import com.android.server.wifi.WifiDataStall.LinkLayerStatsDeltas;
 import com.android.server.wifi.WifiNative.ConnectionCapabilities;
+import com.android.server.wifi.WifiPowerStatsManager;
 import com.android.server.wifi.aware.WifiAwareMetrics;
 import com.android.server.wifi.hotspot2.ANQPNetworkKey;
 import com.android.server.wifi.hotspot2.NetworkDetail;
@@ -293,6 +298,7 @@ public class WifiMetrics {
     private int mWifiState;
     private WifiAwareMetrics mWifiAwareMetrics;
     private RttMetrics mRttMetrics;
+    private WifiPowerStatsManager mWifiPowerStatsManager;
     private final PnoScanMetrics mPnoScanMetrics = new PnoScanMetrics();
     private final WifiLinkLayerUsageStats mWifiLinkLayerUsageStats = new WifiLinkLayerUsageStats();
     /** Mapping of radio id values to RadioStats objects. */
@@ -681,6 +687,29 @@ public class WifiMetrics {
     long mLastScreenOffTimeMillis = 0;
     @VisibleForTesting
     long mLastIgnoredPollTimeMillis = 0;
+
+    // Wifi power metrics data
+    public static final int WIFI_ROLE_STA_CONNECTED = 0;
+    public static final int WIFI_ROLE_SAP_ENABLED = 1;
+    public static final int WIFI_ROLE_P2P_ENABLED = 2;
+    public static final int WIFI_ROLE_AWARE_ENABLED = 3;
+    public static final int WIFI_ROLE_P2P_GC_CREATED = 4;
+    public static final int WIFI_ROLE_P2P_GO_CREATED = 5;
+
+    private static final int BASE = Protocol.BASE_WIFI_LOGGER;
+    public static final int P2P_ENABLE_EVENT = BASE + 1;
+    public static final int P2P_DISABLE_EVENT = BASE + 2;
+    public static final int P2P_GO_CREATED_EVENT = BASE + 3;
+    public static final int P2P_GO_REMOVED_EVENT = BASE + 4;
+    public static final int P2P_GC_CREATED_EVENT = BASE + 5;
+    public static final int P2P_GC_REMOVED_EVENT = BASE + 6;
+
+    @VisibleForTesting int mWifiRole = 0;
+    @VisibleForTesting
+    final Map<Integer, WifiPowerStatsData> mPreviousPowerDataPerEvent =
+            new HashMap<>();
+    private IntentFilter mFilter;
+    private int mLastBatteryLevel = -1;
 
     /** Wi-Fi link specific metrics (MLO). */
     public static class LinkMetrics {
@@ -1768,6 +1797,20 @@ public class WifiMetrics {
         }
     }
 
+    /**
+     * Data structure to hold Wi-Fi chip power stats.
+     */
+    @VisibleForTesting
+    static class WifiPowerStatsData {
+        public WifiChipStats mWifiChipStats;
+        public long mLastCachedTimestampMs;
+
+        WifiPowerStatsData(WifiChipStats wifiChipStats, long lastCachedTimestampMs) {
+            mWifiChipStats = wifiChipStats;
+            mLastCachedTimestampMs = lastCachedTimestampMs;
+        }
+    }
+
     public WifiMetrics(
             Context context,
             FrameworkFacade facade,
@@ -1790,6 +1833,9 @@ public class WifiMetrics {
         mRttMetrics = rttMetrics;
         mWifiPowerMetrics = wifiPowerMetrics;
         mWifiP2pMetrics = wifiP2pMetrics;
+        if (mWifiP2pMetrics != null) {
+            mWifiP2pMetrics.setWifiMetrics(this);
+        }
         mDppMetrics = dppMetrics;
         mWifiMonitor = wifiMonitor;
         mHandler = new Handler(looper) {
@@ -1816,6 +1862,9 @@ public class WifiMetrics {
                     }
                 });
         mWifiGlobals = wifiGlobals;
+        mFilter = new IntentFilter();
+        mFilter.addAction(Intent.ACTION_BATTERY_CHANGED);
+        mContext.registerReceiver(mReceiver, mFilter);
     }
 
     /** Sets internal ScoringParams member */
@@ -1874,6 +1923,11 @@ public class WifiMetrics {
         mActiveModeWarden.registerModeChangeCallback(new ModeChangeCallback());
     }
 
+    /** Sets internal WifiPowerStatsManager member */
+    public void setWifiPowerStatsManager(WifiPowerStatsManager wifiPowerStatsManager) {
+        mWifiPowerStatsManager = wifiPowerStatsManager;
+    }
+
     /**
      * Implements callbacks that set the internal ifaceName to ClientRole mapping.
      */
@@ -1914,6 +1968,314 @@ public class WifiMetrics {
                         (ConcreteClientModeManager) activeModeManager;
                 mIfaceToRoleMap.put(clientModeManager.getInterfaceName(),
                         clientModeManager.getRole());
+            }
+        }
+    }
+
+    public void updateWifiRole(int wifiRole, boolean enabled) {
+        // Todo: Remove using synchronized lock by using wifi handler thread.
+      synchronized (mLock) {
+            if (enabled) {
+                mWifiRole = mWifiRole | (1 << wifiRole);
+            } else {
+                mWifiRole = mWifiRole & ~(1 << wifiRole);
+            }
+        }
+    }
+
+    BroadcastReceiver mReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            synchronized (mLock) {
+                String action = intent.getAction();
+                if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
+                    int level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+                    // Report PowerStats on battery level drop
+                    if (mLastBatteryLevel == -1 || level < mLastBatteryLevel) {
+                        reportWifiPowerStats(
+                                WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_BATTERY_DROP);
+                    }
+                    mLastBatteryLevel = level;
+                }
+            }
+        }
+    };
+
+    /**
+     * Cache the Wifi chip power stats for the given event.
+     * @param event The event for which to cache the Wi-Fi chip power stats.
+     */
+    public void cacheWifiPowerStats(int event) {
+        if (mWifiPowerStatsManager == null) return;
+        WifiChipStats wifiChipStats = mWifiPowerStatsManager.getPowerStatsForMetrics();
+        if (wifiChipStats == null) {
+            Log.e(TAG, "get null Wifi chip stats for event: " + event);
+            return;
+        }
+        if (wifiChipStats.statsSource == WifiChipStats.STATS_SOURCE_LEGACY &&
+            event != WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_STA_CONNECTED &&
+            event != WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_BATTERY_DROP) {
+            Log.e(TAG, "Legacy power stats only support battery drop and STA connected events.");
+            return;
+        }
+        synchronized (mLock) {
+            long now = mClock.getElapsedSinceBootMillis();
+            mPreviousPowerDataPerEvent.put(event, new WifiPowerStatsData(wifiChipStats, now));
+        }
+    }
+
+    /**
+     * Get the Wi-Fi chip power stats delta for the given current and previous power stats.
+     * @param currentPower The current Wi-Fi chip power stats.
+     * @param previousPower The previous Wi-Fi chip power stats.
+     * @return The Wi-Fi chip power stats delta.
+     */
+    public WifiChipStats.ChipPowerState getChipPowerStatsDelta(
+            WifiChipStats.ChipPowerState currentPower, WifiChipStats.ChipPowerState previousPower) {
+        if (currentPower == null) return null;
+        if (previousPower == null) return currentPower;
+        int sleepLevelsNum = currentPower.sleepTimeMsPerLevels.length;
+        int[] deltaSleepTimeMsPerLevels = new int[sleepLevelsNum];
+        for (int i = 0; i < sleepLevelsNum; i++) {
+            deltaSleepTimeMsPerLevels[i] = currentPower.sleepTimeMsPerLevels[i]
+                    - (i < previousPower.sleepTimeMsPerLevels.length ?
+                        previousPower.sleepTimeMsPerLevels[i] : 0);
+        }
+        return new WifiChipStats.ChipPowerState(
+                currentPower.wlanPwrOnTimeMs - previousPower.wlanPwrOnTimeMs,
+                sleepLevelsNum,
+                deltaSleepTimeMsPerLevels);
+    }
+
+    /**
+     * Get the Wifi CoreRadioStats delta per core for the given current and previous core stats.
+     * @param coreIndex The core index of the Wi-Fi chip.
+     * @param currentCore The current Wifi per core radio stats.
+     * @param previousCore The previous Wifi per core radio stats.
+     * @return The Wifi per core radio stats delta.
+     */
+    public WifiChipStats.CoreRadioStats getCoreRadioStatsDeltaPerCore(int coreIndex,
+            WifiChipStats.CoreRadioStats currentCore, WifiChipStats.CoreRadioStats previousCore) {
+        if (currentCore == null) return null;
+        if (previousCore == null) return currentCore;
+
+        int[] rxListeningTimeMsPerLevels = new int[currentCore.rxListeningLevelsNum];
+        for (int i = 0; i < currentCore.rxListeningLevelsNum; i++) {
+            rxListeningTimeMsPerLevels[i] = currentCore.rxListeningTimeMsPerLevels[i]
+                    - (i < previousCore.rxListeningLevelsNum
+                            ? previousCore.rxListeningTimeMsPerLevels[i] : 0);
+        }
+        return new WifiChipStats.CoreRadioStats(
+                coreIndex,
+                currentCore.radioOnTimeMs - previousCore.radioOnTimeMs,
+                currentCore.txTimeMs - previousCore.txTimeMs,
+                currentCore.rxTimeMs - previousCore.rxTimeMs,
+                currentCore.rxListeningLevelsNum,
+                rxListeningTimeMsPerLevels);
+    }
+
+    /**
+     * Get the Wifi rate info delta for the given current and previous rate info lists.
+     * @param currentRateInfoList The current Wifi rate info list.
+     * @param previousRateInfoList The previous Wifi rate info list.
+     * @return The Wifi rate info list delta.
+     */
+    public List<WifiChipStats.RateInfo> getRateInfoListDelta(
+            List<WifiChipStats.RateInfo> currentRateInfoList,
+            List<WifiChipStats.RateInfo> previousRateInfoList) {
+        if (currentRateInfoList == null) return null;
+        List<WifiChipStats.RateInfo> deltaRateInfoList = new ArrayList<>();
+        if (previousRateInfoList == null) {
+            for (WifiChipStats.RateInfo currentRateInfo : currentRateInfoList) {
+                if (currentRateInfo.count > 0) {
+                    deltaRateInfoList.add(currentRateInfo);
+                }
+            }
+            return deltaRateInfoList;
+        }
+
+        // Rate info delta
+
+        for (WifiChipStats.RateInfo currentRateInfo : currentRateInfoList) {
+            boolean found = false;
+            for (WifiChipStats.RateInfo previousRateInfo : previousRateInfoList) {
+                // Found the matching rate combination.
+                if (previousRateInfo.rateIndex == currentRateInfo.rateIndex &&
+                        previousRateInfo.band == currentRateInfo.band &&
+                        previousRateInfo.bw == currentRateInfo.bw &&
+                        previousRateInfo.nss == currentRateInfo.nss) {
+                        // Only add the rate info delta if the count is increased.
+                        if (previousRateInfo.count < currentRateInfo.count) {
+                            deltaRateInfoList.add(new WifiChipStats.RateInfo(
+                                currentRateInfo.rateIndex,
+                                currentRateInfo.band,
+                                currentRateInfo.bw,
+                                currentRateInfo.nss,
+                                currentRateInfo.count - previousRateInfo.count));
+                        }
+                    found = true;
+                    break;
+                }
+            }
+            if (!found && currentRateInfo.count > 0) {
+                deltaRateInfoList.add(currentRateInfo);
+            }
+        }
+        return deltaRateInfoList;
+    }
+
+    @VisibleForTesting
+    public int convertWifiChipStatsDataSourceToProto(int statsSource) {
+        switch (statsSource) {
+            case WifiChipStats.STATS_SOURCE_LEGACY:
+                return WifiStatsLog.WIFI_POWER_STATS_REPORTED__STATS_SOURCE__STATS_SOURCE_LEGACY;
+            case WifiChipStats.STATS_SOURCE_NEW_POWER_STATS:
+                return WifiStatsLog
+                        .WIFI_POWER_STATS_REPORTED__STATS_SOURCE__STATS_SOURCE_NEW_POWER_STATS;
+            default:
+                return WifiStatsLog.WIFI_POWER_STATS_REPORTED__STATS_SOURCE__STATS_SOURCE_UNKNOWN;
+        }
+    }
+
+    /**
+     * Report the Wi-Fi chip power stats.
+     * @param event The event for which to report the Wi-Fi chip power stats.
+     */
+    public void reportWifiPowerStats(int event) {
+        if (!SdkLevel.isAtLeastT()) {
+            return;
+        }
+        if (mWifiPowerStatsManager == null) return;
+        WifiChipStats currentWifiChipStats = mWifiPowerStatsManager.getPowerStatsForMetrics();
+
+        synchronized (mLock) {
+            /*
+             * If the event is not battery drop, then the previous event is the event minus 1,
+             * otherwise, the previous event is the event itself.
+             */
+            int previousCachedEvent = event;
+            if (event != WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_UNKNOWN &&
+                    event !=
+                    WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_BATTERY_DROP) {
+                previousCachedEvent = event - 1;
+            }
+            // Previous cached data does not pair with the current event.
+            long currentTimestamp = mClock.getElapsedSinceBootMillis();
+            if (!mPreviousPowerDataPerEvent.containsKey(previousCachedEvent) ||
+                currentTimestamp < mPreviousPowerDataPerEvent.get(previousCachedEvent)
+                    .mLastCachedTimestampMs) {
+                // No previous power data for battery drop event, so cache the current power data.
+                if (event ==
+                    WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_BATTERY_DROP) {
+                    if (currentWifiChipStats != null) {
+                        mPreviousPowerDataPerEvent.put(
+                                event,
+                                new WifiPowerStatsData(currentWifiChipStats, currentTimestamp));
+                    } else {
+                        Log.e(TAG, "get null Wifi chip stats for caching event: " + event);
+                    }
+                } else {
+                    mPreviousPowerDataPerEvent.remove(previousCachedEvent);
+                    Log.e(TAG, "Previous power data not found for event " + previousCachedEvent);
+                }
+                return;
+            }
+
+            if (currentWifiChipStats == null) {
+                Log.e(TAG, "Current Wifi chip stats is null");
+                return;
+            }
+            // Get the previous Wifi chip power stats.
+            WifiChipStats previousWifiChipStats =
+                    mPreviousPowerDataPerEvent.get(previousCachedEvent).mWifiChipStats;
+            // Calculate the Wifi chip power stats delta.
+            WifiChipStats.ChipPowerState chipPowerStateDelta =
+                    getChipPowerStatsDelta(currentWifiChipStats.chipPowerState,
+                            previousWifiChipStats.chipPowerState);
+            // Calculate the Wifi chip stats delta per core.
+            int numCore = currentWifiChipStats.coreStats.length;
+            for (int coreIndex = 0; coreIndex < numCore; coreIndex++) {
+                WifiChipStats.CoreRadioStats coreRadioStatsDelta = getCoreRadioStatsDeltaPerCore(
+                        coreIndex, currentWifiChipStats.coreStats[coreIndex],
+                        coreIndex < previousWifiChipStats.coreStats.length ?
+                                previousWifiChipStats.coreStats[coreIndex] : null);
+                List<WifiChipStats.RateInfo> txRateStatsDelta = getRateInfoListDelta(
+                        coreIndex < currentWifiChipStats.txRateStats.length ?
+                                currentWifiChipStats.txRateStats[coreIndex].rates : null,
+                        coreIndex < previousWifiChipStats.txRateStats.length ?
+                                previousWifiChipStats.txRateStats[coreIndex].rates : null);
+                List<WifiChipStats.RateInfo> rxRateStatsDelta = getRateInfoListDelta(
+                        coreIndex < currentWifiChipStats.rxRateStats.length ?
+                                currentWifiChipStats.rxRateStats[coreIndex].rates : null,
+                        coreIndex < previousWifiChipStats.rxRateStats.length ?
+                                previousWifiChipStats.rxRateStats[coreIndex].rates : null);
+                if (coreRadioStatsDelta == null || txRateStatsDelta == null
+                        || rxRateStatsDelta == null) {
+                    Log.e(TAG, "Core radio stats delta or rate stats delta is null");
+                    continue;
+                }
+                // Log the Wifi chip stats delta per core.
+                    int txRateSize = txRateStatsDelta.size();
+                    int[] txRateIndex = new int[txRateSize];
+                    int[] txRateBand = new int[txRateSize];
+                    int[] txRateBw = new int[txRateSize];
+                    int[] txRateNss = new int[txRateSize];
+                    int[] txRateCount = new int[txRateSize];
+                    for (int i = 0; i < txRateSize; i++) {
+                        WifiChipStats.RateInfo r = txRateStatsDelta.get(i);
+                        txRateIndex[i] = r.rateIndex;
+                        txRateBand[i] = r.band;
+                        txRateBw[i] = r.bw;
+                        txRateNss[i] = r.nss;
+                        txRateCount[i] = r.count;
+                    }
+                    int rxRateSize = rxRateStatsDelta.size();
+                    int[] rxRateIndex = new int[rxRateSize];
+                    int[] rxRateBand = new int[rxRateSize];
+                    int[] rxRateBw = new int[rxRateSize];
+                    int[] rxRateNss = new int[rxRateSize];
+                    int[] rxRateCount = new int[rxRateSize];
+                    for (int i = 0; i < rxRateSize; i++) {
+                        WifiChipStats.RateInfo r = rxRateStatsDelta.get(i);
+                        rxRateIndex[i] = r.rateIndex;
+                        rxRateBand[i] = r.band;
+                        rxRateBw[i] = r.bw;
+                        rxRateNss[i] = r.nss;
+                        rxRateCount[i] = r.count;
+                    }
+                    WifiStatsLog.write(WifiStatsLog.WIFI_POWER_STATS_REPORTED,
+                            coreIndex,
+                            coreRadioStatsDelta.radioOnTimeMs,
+                            coreRadioStatsDelta.txTimeMs,
+                            coreRadioStatsDelta.rxTimeMs,
+                            0, // reserved_field
+                            coreRadioStatsDelta.rxListeningLevelsNum,
+                            coreRadioStatsDelta.rxListeningTimeMsPerLevels,
+                            txRateIndex,
+                            txRateBand,
+                            txRateBw,
+                            txRateNss,
+                            txRateCount,
+                            rxRateIndex,
+                            rxRateBand,
+                            rxRateBw,
+                            rxRateNss,
+                            rxRateCount,
+                            chipPowerStateDelta.wlanPwrOnTimeMs,
+                            chipPowerStateDelta.sleepLevelsNum,
+                            chipPowerStateDelta.sleepTimeMsPerLevels,
+                            0, // reporting_sequence, unused.
+                            mWifiRole,
+                            event,
+                            convertWifiChipStatsDataSourceToProto(
+                                    currentWifiChipStats.statsSource));
+            }
+            // Remove the previous power data, and update the data if the event is battery drop.
+            mPreviousPowerDataPerEvent.remove(previousCachedEvent);
+            if (event ==
+                    WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_BATTERY_DROP) {
+                mPreviousPowerDataPerEvent.put(event, new WifiPowerStatsData(currentWifiChipStats,
+                        currentTimestamp));
             }
         }
     }
@@ -2445,6 +2807,10 @@ public class WifiMetrics {
                     if (currentConnectionEvent.mRole == WifiStatsLog.WIFI_CONNECTION_RESULT_REPORTED__ROLE__ROLE_CLIENT_PRIMARY) {
                         WifiStatsLog.write(WifiStatsLog.WIFI_CONNECTION_STATE_CHANGED,
                                 true, band, currentConnectionEvent.mAuthType);
+                        // Cache power stats for STA connected event.
+                        updateWifiRole(WIFI_ROLE_STA_CONNECTED, true);
+                        cacheWifiPowerStats(
+                                WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_STA_CONNECTED);
                     }
                 }
 
@@ -2953,6 +3319,9 @@ public class WifiMetrics {
                             false,
                             currentSession.mBand,
                             currentSession.mAuthType);
+                    reportWifiPowerStats(
+                            WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_STA_DISCONNECTED);
+                    updateWifiRole(WIFI_ROLE_STA_CONNECTED, false);
                 }
                 currentSession.mSessionEndTimeMillis = mClock.getElapsedSinceBootMillis();
                 int durationSeconds = (int) (currentSession.mSessionEndTimeMillis
@@ -6464,6 +6833,15 @@ public class WifiMetrics {
     }
 
     /**
+     * Send message to WifiMetrics handler.
+     */
+    public void sendMessage(int what) {
+        if (mHandler != null) {
+            mHandler.sendMessage(mHandler.obtainMessage(what));
+        }
+    }
+
+    /**
      * Message handler for interesting WifiMonitor messages. Generates StaEvents
      */
     private void processMessage(Message msg) {
@@ -6519,6 +6897,38 @@ public class WifiMetrics {
             case WifiMonitor.TARGET_BSSID_EVENT:
                 event.type = StaEvent.TYPE_CMD_TARGET_BSSID;
                 break;
+            case P2P_ENABLE_EVENT:
+                updateWifiRole(WIFI_ROLE_P2P_ENABLED, true);
+                cacheWifiPowerStats(
+                        WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_P2P_ON);
+                return;
+            case P2P_DISABLE_EVENT:
+                reportWifiPowerStats(
+                        WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_P2P_OFF);
+                updateWifiRole(WIFI_ROLE_P2P_ENABLED, false);
+                updateWifiRole(WIFI_ROLE_P2P_GO_CREATED, false);
+                updateWifiRole(WIFI_ROLE_P2P_GC_CREATED, false);
+                return;
+            case P2P_GO_CREATED_EVENT:
+                updateWifiRole(WIFI_ROLE_P2P_GO_CREATED, true);
+                cacheWifiPowerStats(
+                        WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_P2P_GO_CREATED);
+                return;
+            case P2P_GO_REMOVED_EVENT:
+                reportWifiPowerStats(
+                        WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_P2P_GO_REMOVED);
+                updateWifiRole(WIFI_ROLE_P2P_GO_CREATED, false);
+                return;
+            case P2P_GC_CREATED_EVENT:
+                updateWifiRole(WIFI_ROLE_P2P_GC_CREATED, true);
+                cacheWifiPowerStats(
+                        WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_P2P_GC_CREATED);
+                return;
+            case P2P_GC_REMOVED_EVENT:
+                reportWifiPowerStats(
+                        WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_P2P_GC_REMOVED);
+                updateWifiRole(WIFI_ROLE_P2P_GC_CREATED, false);
+                return;
             default:
                 return;
         }
@@ -7057,11 +7467,7 @@ public class WifiMetrics {
 
     private LinkedList<WifiIsUnusableWithTime> mWifiIsUnusableList =
             new LinkedList<WifiIsUnusableWithTime>();
-    private long mTxScucessDelta = 0;
-    private long mTxRetriesDelta = 0;
-    private long mTxBadDelta = 0;
-    private long mRxSuccessDelta = 0;
-    private long mLlStatsUpdateTimeDelta = 0;
+    private LinkLayerStatsDeltas mLinkLayerStatsDeltas = new LinkLayerStatsDeltas();
     private long mLlStatsLastUpdateTime = 0;
     private int mLastScoreNoReset = -1;
     private long mLastDataStallTime = Long.MIN_VALUE;
@@ -7087,26 +7493,7 @@ public class WifiMetrics {
             }
             sb.append(" ");
 
-            switch(event.type) {
-                case WifiIsUnusableEvent.TYPE_DATA_STALL_BAD_TX:
-                    sb.append("DATA_STALL_BAD_TX");
-                    break;
-                case WifiIsUnusableEvent.TYPE_DATA_STALL_TX_WITHOUT_RX:
-                    sb.append("DATA_STALL_TX_WITHOUT_RX");
-                    break;
-                case WifiIsUnusableEvent.TYPE_DATA_STALL_BOTH:
-                    sb.append("DATA_STALL_BOTH");
-                    break;
-                case WifiIsUnusableEvent.TYPE_FIRMWARE_ALERT:
-                    sb.append("FIRMWARE_ALERT");
-                    break;
-                case WifiIsUnusableEvent.TYPE_IP_REACHABILITY_LOST:
-                    sb.append("IP_REACHABILITY_LOST");
-                    break;
-                default:
-                    sb.append("UNKNOWN " + event.type);
-                    break;
-            }
+            sb.append(WifiDataStallHelper.unusableEventTypeToString(event.type));
 
             sb.append(" lastScore=").append(event.lastScore);
             sb.append(" txSuccessDelta=").append(event.txSuccessDelta);
@@ -7266,13 +7653,8 @@ public class WifiMetrics {
     /**
      * Update the difference between the last two WifiLinkLayerStats for WifiIsUnusableEvent
      */
-    public void updateWifiIsUnusableLinkLayerStats(long txSuccessDelta, long txRetriesDelta,
-            long txBadDelta, long rxSuccessDelta, long updateTimeDelta) {
-        mTxScucessDelta = txSuccessDelta;
-        mTxRetriesDelta = txRetriesDelta;
-        mTxBadDelta = txBadDelta;
-        mRxSuccessDelta = rxSuccessDelta;
-        mLlStatsUpdateTimeDelta = updateTimeDelta;
+    public void updateWifiIsUnusableLinkLayerStats(LinkLayerStatsDeltas deltas) {
+        mLinkLayerStatsDeltas = deltas;
         mLlStatsLastUpdateTime = mClock.getElapsedSinceBootMillis();
     }
 
@@ -7280,11 +7662,7 @@ public class WifiMetrics {
      * Clear the saved difference between the last two WifiLinkLayerStats
      */
     public void resetWifiIsUnusableLinkLayerStats() {
-        mTxScucessDelta = 0;
-        mTxRetriesDelta = 0;
-        mTxBadDelta = 0;
-        mRxSuccessDelta = 0;
-        mLlStatsUpdateTimeDelta = 0;
+        mLinkLayerStatsDeltas = new LinkLayerStatsDeltas();
         mLlStatsLastUpdateTime = 0;
         mLastDataStallTime = Long.MIN_VALUE;
     }
@@ -7315,6 +7693,11 @@ public class WifiMetrics {
             case WifiIsUnusableEvent.TYPE_DATA_STALL_BAD_TX:
             case WifiIsUnusableEvent.TYPE_DATA_STALL_TX_WITHOUT_RX:
             case WifiIsUnusableEvent.TYPE_DATA_STALL_BOTH:
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_BAD_TX_VOIP:
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_TX_WITHOUT_RX_VOIP:
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_BOTH_VOIP:
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_LOW_THROUGHPUT:
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_HIGH_RETRY:
                 // Have a time-based throttle for generating WifiIsUnusableEvent from data stalls
                 if (currentBootTime < mLastDataStallTime + MIN_DATA_STALL_WAIT_MS) {
                     return;
@@ -7340,11 +7723,11 @@ public class WifiMetrics {
         event.lastScore = mLastScoreNoReset;
         event.lastWifiUsabilityScore = mLastWifiUsabilityScoreNoReset;
         event.lastPredictionHorizonSec = mLastPredictionHorizonSecNoReset;
-        event.txSuccessDelta = mTxScucessDelta;
-        event.txRetriesDelta = mTxRetriesDelta;
-        event.txBadDelta = mTxBadDelta;
-        event.rxSuccessDelta = mRxSuccessDelta;
-        event.packetUpdateTimeDelta = mLlStatsUpdateTimeDelta;
+        event.txSuccessDelta = mLinkLayerStatsDeltas.getTxSuccessDelta();
+        event.txRetriesDelta = mLinkLayerStatsDeltas.getTxRetriesDelta();
+        event.txBadDelta = mLinkLayerStatsDeltas.getTxBadDelta();
+        event.rxSuccessDelta = mLinkLayerStatsDeltas.getRxSuccessDelta();
+        event.packetUpdateTimeDelta = mLinkLayerStatsDeltas.getTimeStampDeltaMs();
         event.lastLinkLayerStatsUpdateTime = mLlStatsLastUpdateTime;
         event.screenOn = mScreenOn;
         event.mobileTxBytes = mFacade.getMobileTxBytes();
@@ -7383,6 +7766,16 @@ public class WifiMetrics {
                 return WifiStatsLog.WIFI_IS_UNUSABLE_REPORTED__TYPE__TYPE_DATA_STALL_TX_WITHOUT_RX;
             case WifiIsUnusableEvent.TYPE_DATA_STALL_BOTH:
                 return WifiStatsLog.WIFI_IS_UNUSABLE_REPORTED__TYPE__TYPE_DATA_STALL_BOTH;
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_BAD_TX_VOIP:
+                return WifiStatsLog.WIFI_IS_UNUSABLE_REPORTED__TYPE__TYPE_DATA_STALL_BAD_TX_VOIP;
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_TX_WITHOUT_RX_VOIP:
+                return WifiStatsLog.WIFI_IS_UNUSABLE_REPORTED__TYPE__TYPE_DATA_STALL_TX_WITHOUT_RX_VOIP;
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_BOTH_VOIP:
+                return WifiStatsLog.WIFI_IS_UNUSABLE_REPORTED__TYPE__TYPE_DATA_STALL_BOTH_VOIP;
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_LOW_THROUGHPUT:
+                return WifiStatsLog.WIFI_IS_UNUSABLE_REPORTED__TYPE__TYPE_DATA_STALL_LOW_THROUGHPUT;
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_HIGH_RETRY:
+                return WifiStatsLog.WIFI_IS_UNUSABLE_REPORTED__TYPE__TYPE_DATA_STALL_HIGH_RETRY;
             case WifiIsUnusableEvent.TYPE_FIRMWARE_ALERT:
                 return WifiStatsLog.WIFI_IS_UNUSABLE_REPORTED__TYPE__TYPE_FIRMWARE_ALERT;
             case WifiIsUnusableEvent.TYPE_IP_REACHABILITY_LOST:
@@ -9687,7 +10080,13 @@ public class WifiMetrics {
             case WifiIsUnusableEvent.TYPE_DATA_STALL_BAD_TX:
             case WifiIsUnusableEvent.TYPE_DATA_STALL_TX_WITHOUT_RX:
             case WifiIsUnusableEvent.TYPE_DATA_STALL_BOTH:
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_BAD_TX_VOIP:
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_TX_WITHOUT_RX_VOIP:
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_BOTH_VOIP:
                 return SCORER_PREDICTION_RESULT_REPORTED__UNUSABLE_EVENT__EVENT_FRAMEWORK_DATA_STALL;
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_LOW_THROUGHPUT:
+            case WifiIsUnusableEvent.TYPE_DATA_STALL_HIGH_RETRY:
+                return SCORER_PREDICTION_RESULT_REPORTED__UNUSABLE_EVENT__EVENT_FRAMEWORK_NEW_DATA_STALL;
             case WifiIsUnusableEvent.TYPE_FIRMWARE_ALERT:
                 return SCORER_PREDICTION_RESULT_REPORTED__UNUSABLE_EVENT__EVENT_FIRMWARE_ALERT;
             case WifiIsUnusableEvent.TYPE_IP_REACHABILITY_LOST:
@@ -9852,10 +10251,7 @@ public class WifiMetrics {
             boolean hasActiveSubInfo,
             boolean isMobileDataEnabled,
             int pollingIntervalMs,
-            int aospScorerPrediction,
-            int externalScorerPrediction,
-            boolean isExternalScorerActive,
-            int internalScorerType
+            Map<String, ConnectedScoreResult> connectedScoreResultsMap
     ) {
         boolean isCellularDataAvailable = mWifiDataStall.isCellularDataAvailable();
         boolean isThroughputSufficient = mWifiDataStall.isThroughputSufficient();
@@ -9864,38 +10260,28 @@ public class WifiMetrics {
                 hasActiveSubInfo, isMobileDataEnabled, isCellularDataAvailable,
                 mAdaptiveConnectivityEnabled);
         int scorerUnusableEvent = convertWifiUnusableTypeForScorer(mUnusableEventType);
-        String internalAttributionTag = null;
-        if (internalScorerType == SCORER_TYPE_VELOCITY) {
-            internalAttributionTag = INTERNAL_VELOCITY_SCORER_NAME;
-        } else if (internalScorerType == SCORER_TYPE_ML) {
-            internalAttributionTag = INTERNAL_ML_SCORER_NAME;
-        }
-        WifiStatsLog.write_non_chained(SCORER_PREDICTION_RESULT_REPORTED,
-                Process.WIFI_UID,
-                internalAttributionTag,
-                aospScorerPrediction,
+        for (ConnectedScoreResult connectedScoreResult : connectedScoreResultsMap.values()) {
+            int scorerUid;
+            if (connectedScoreResult.scorerType() == SCORER_TYPE_INVALID) { // External scorer.
+                scorerUid = mScorerUid;
+            } else {
+                scorerUid = Process.WIFI_UID;
+            }
+            WifiStatsLog.write_non_chained(SCORER_PREDICTION_RESULT_REPORTED,
+                scorerUid,
+                connectedScoreResult.scorerName(),
+                connectedScoreResult.isWifiUsable()
+                        ? WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__WIFI_PREDICTED_USABILITY_STATE__WIFI_USABILITY_PREDICTED_USABLE
+                        : WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__WIFI_PREDICTED_USABILITY_STATE__WIFI_USABILITY_PREDICTED_UNUSABLE,
                 scorerUnusableEvent,
                 isThroughputSufficient, deviceState, pollingIntervalMs,
                 mWifiFrameworkState, mSpeedSufficientNetworkCapabilities.Downstream,
                 mSpeedSufficientNetworkCapabilities.Upstream,
                 mSpeedSufficientThroughputPredictor.Downstream,
                 mSpeedSufficientThroughputPredictor.Upstream,
-                isExternalScorerActive ? SCORER_PREDICTION_RESULT_REPORTED__IS_ACTIVE_SCORER__FALSE
-                        : SCORER_PREDICTION_RESULT_REPORTED__IS_ACTIVE_SCORER__TRUE);
-        if (mScorerUid != Process.WIFI_UID) {
-            WifiStatsLog.write_non_chained(SCORER_PREDICTION_RESULT_REPORTED,
-                    mScorerUid,
-                    null, // TODO(b/354737760): log the attribution tag
-                    externalScorerPrediction,
-                    scorerUnusableEvent,
-                    isThroughputSufficient, deviceState, pollingIntervalMs,
-                    mWifiFrameworkState, mSpeedSufficientNetworkCapabilities.Downstream,
-                    mSpeedSufficientNetworkCapabilities.Upstream,
-                    mSpeedSufficientThroughputPredictor.Downstream,
-                    mSpeedSufficientThroughputPredictor.Upstream,
-                    isExternalScorerActive
-                            ? SCORER_PREDICTION_RESULT_REPORTED__IS_ACTIVE_SCORER__TRUE
-                            : SCORER_PREDICTION_RESULT_REPORTED__IS_ACTIVE_SCORER__FALSE);
+                connectedScoreResult.isUsed()
+                        ? SCORER_PREDICTION_RESULT_REPORTED__IS_ACTIVE_SCORER__TRUE
+                        : SCORER_PREDICTION_RESULT_REPORTED__IS_ACTIVE_SCORER__FALSE);
         }
 
         // We'd better reset to TYPE_NONE if it is defined in the future.
@@ -10602,6 +10988,10 @@ public class WifiMetrics {
         if (startResult == SoftApManager.START_RESULT_SUCCESS) {
             WifiStatsLog.write(WifiStatsLog.SOFT_AP_STATE_CHANGED,
                     WifiStatsLog.SOFT_AP_STATE_CHANGED__HOTSPOT_ON__STATE_ON);
+            // Cache power stats for Soft AP started event.
+            updateWifiRole(WIFI_ROLE_SAP_ENABLED, true);
+            cacheWifiPowerStats(
+                    WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_SAP_ON);
         }
     }
 
@@ -10789,6 +11179,10 @@ public class WifiMetrics {
                 getSoftApStoppedUpstreamType(upstreamCaps));
         WifiStatsLog.write(WifiStatsLog.SOFT_AP_STATE_CHANGED,
                 WifiStatsLog.SOFT_AP_STATE_CHANGED__HOTSPOT_ON__STATE_OFF);
+        // Report power stats for Soft AP stopped event.
+        reportWifiPowerStats(
+                WifiStatsLog.WIFI_POWER_STATS_REPORTED__REPORTING_EVENT__EVENT_SAP_OFF);
+        updateWifiRole(WIFI_ROLE_SAP_ENABLED, false);
     }
 
     /**

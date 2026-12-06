@@ -45,6 +45,7 @@ import android.net.MacAddress;
 import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.net.wifi.WifiScanner;
 import android.net.wifi.WifiSsid;
 import android.net.wifi.aware.IWifiAwareMacAddressProvider;
 import android.net.wifi.aware.MacAddrMapping;
@@ -88,6 +89,7 @@ import com.android.server.wifi.ActiveModeWarden;
 import com.android.server.wifi.BuildProperties;
 import com.android.server.wifi.ClientModeImplListener;
 import com.android.server.wifi.ClientModeImplMonitor;
+import com.android.server.wifi.ClientModeManager;
 import com.android.server.wifi.Clock;
 import com.android.server.wifi.ConcreteClientModeManager;
 import com.android.server.wifi.FrameworkFacade;
@@ -102,6 +104,7 @@ import com.android.server.wifi.hal.WifiRttController;
 import com.android.server.wifi.proto.nano.WifiMetricsProto;
 import com.android.server.wifi.usd.UsdRequestManager;
 import com.android.server.wifi.util.StringUtil;
+import com.android.server.wifi.util.NativeUtil;
 import com.android.server.wifi.util.WifiPermissionsUtil;
 import com.android.wifi.flags.Flags;
 import com.android.wifi.resources.R;
@@ -165,8 +168,9 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
     @VisibleForTesting
     public static final long HAL_AWARE_RANGING_TIMEOUT_MS = 10_000; // 10 sec
 
+    private static final int MAX_POLLING_RETRIES = 4;
     @VisibleForTesting
-    public static final long HAL_PROXIMITY_RANGING_TIMEOUT_MS = 120_000; // 120 sec
+    public static final long POLLING_RETRY_INTERVAL_MS = 4000L; // 4 seconds
 
     // arbitrary, larger than anything reasonable
     /* package */ static final int MAX_QUEUED_PER_UID = 20;
@@ -201,8 +205,9 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
                         && !TextUtils.equals(wifiInfoMac, DEFAULT_MAC_ADDRESS)) {
                     mConnectedIfaceMacAddress =  MacAddress.fromString(wifiInfoMac);
                     // Don't set the MAC Address when there is an ongoing continuous ranging
-                    // session. Let the HAL handle it(Abort or continue using the same MAC).
-                    if (mRttServiceSynchronized.mContinuousRangingSessions.isEmpty()) {
+                    // session or pending retry sessions.
+                    if (mRttServiceSynchronized.mContinuousRangingSessions.isEmpty()
+                            && mRttServiceSynchronized.mPendingRetrySession == null) {
                         updateProximityRangingMacAddressAndNotify();
                     }
                 }
@@ -210,10 +215,34 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
         }
 
         @Override
+        public void onInternetValidated(@NonNull ConcreteClientModeManager clientModeManager) {
+            if (mVerboseLoggingEnabled) {
+                Log.d(TAG, "onInternetValidated: clientModeManager=" + clientModeManager);
+            }
+            mRttServiceSynchronized.mHandler.post(() -> {
+                mRttServiceSynchronized.executeNextRangingRequestIfPossible(false);
+            });
+        }
+
+        @Override
+        public void onInternetValidationFailed(@NonNull ConcreteClientModeManager clientModeManager,
+                boolean currentConnectionDetectedCaptivePortal) {
+            if (mVerboseLoggingEnabled) {
+                Log.d(TAG, "onInternetValidationFailed: clientModeManager=" + clientModeManager);
+            }
+            mRttServiceSynchronized.mHandler.post(() -> {
+                mRttServiceSynchronized.executeNextRangingRequestIfPossible(false);
+            });
+        }
+
+        @Override
         public void onConnectionEnd(@NonNull ConcreteClientModeManager clientModeManager) {
             if (mVerboseLoggingEnabled) {
                 Log.d(TAG, "onConnectionEnd: clientModeManager=" + clientModeManager);
             }
+            mRttServiceSynchronized.mHandler.post(() -> {
+                mRttServiceSynchronized.executeNextRangingRequestIfPossible(false);
+            });
             if (mProximityRangingCapabilities == null
                     || mProximityRangingCapabilities.isConnectedMacRandomizationSupported) {
                 return;
@@ -293,8 +322,16 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
                         Log.d(TAG, "onRangingResults: cmdId=" + cmdId);
                     }
                     mRttServiceSynchronized.mHandler.post(
-                            () -> mRttServiceSynchronized.onContinuousRangingResults(cmdId,
-                                    rangingResults));
+                            () -> {
+                                if (mRttServiceSynchronized.mContinuousRangingSessions
+                                        .containsKey(cmdId)) {
+                                    // This is a continuous ranging result
+                                    mRttServiceSynchronized.onContinuousRangingResults(cmdId,
+                                            rangingResults);
+                                } else {
+                                    mRttServiceSynchronized.onRangingResults(cmdId, rangingResults);
+                                }
+                            });
                 }
                 @Override
                 public void onContinuousRangingStatusChanged(int cmdId, int code) {
@@ -528,11 +565,14 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
         mWifiNative = wifiNative;
         mActiveModeWarden = activeModeWarden;
         mClientModeImplMonitor = clientModeImplMonitor;
-        if (isProximityRangingFeatureSupported()) {
-            setProximityRangingDeviceName(generateProximityRangingRandomizedDeviceName());
-            mProximityRangingRandomizedMacAddress = generateProximityRangingRandomizedMacAddress();
-            if (mClientModeImplMonitor != null) {
-                mClientModeImplMonitor.registerListener(new ClientModeImplListenerInternal());
+        if (isProximityRangingFeatureSupported() || isAwareViaSupplicantSupported()) {
+            if (isProximityRangingFeatureSupported()) {
+                setProximityRangingDeviceName(generateProximityRangingRandomizedDeviceName());
+                mProximityRangingRandomizedMacAddress =
+                        generateProximityRangingRandomizedMacAddress();
+                if (mClientModeImplMonitor != null) {
+                    mClientModeImplMonitor.registerListener(new ClientModeImplListenerInternal());
+                }
             }
             mActiveModeWarden
                     .registerPrimaryClientModeManagerChangedCallback(mPrimaryCmmChangedCallback);
@@ -586,6 +626,20 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
                 }
             }, intentFilter, null, mRttServiceSynchronized.mHandler);
 
+            IntentFilter scanIntentFilter =
+                    new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION);
+            mContext.registerReceiverForAllUsers(new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (mVerboseLoggingEnabled) {
+                        Log.v(TAG, "onReceive: SCAN_RESULTS_AVAILABLE_ACTION");
+                    }
+                    mRttServiceSynchronized.mHandler.post(() -> {
+                        mRttServiceSynchronized.executeNextRangingRequestIfPossible(false);
+                    });
+                }
+            }, scanIntentFilter, null, mRttServiceSynchronized.mHandler);
+
             mHalDeviceManager.initialize();
             mHalDeviceManager.registerStatusListener(() -> {
                 if (VDBG) Log.d(TAG, "hdm.onStatusChanged");
@@ -620,12 +674,60 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
     }
 
     private boolean isProximityRangingFeatureSupported() {
-        return Environment.isSdkNewerThanB() && Flags.proximityRanging();
+        return Environment.isSdkNewerThanB();
     }
 
     private boolean isSupplicantHalProximityRangingFeatureSupported() {
         return mWifiNative.isSupplicantAidlServiceVersionAtLeast(5)
                 || mWifiNative.isUsingAidlMainlineSupplicantService();
+    }
+
+    private boolean isConnecting() {
+        if (mActiveModeWarden == null) {
+            return false;
+        }
+        for (ClientModeManager cmm : mActiveModeWarden.getClientModeManagers()) {
+            if (cmm.isConnecting()) {
+                Log.d(TAG, "isConnecting: true, cmm=" + cmm);
+                return true;
+            }
+        }
+        Log.d(TAG, "isConnecting: false");
+        return false;
+    }
+
+    private boolean isScanning() {
+        try {
+            WifiScanner scanner = WifiInjector.getInstance().getWifiScanner();
+            if (scanner != null && scanner.isScanning()) {
+                if (VDBG) {
+                    Log.d(TAG, "isScanning: true");
+                }
+                return true;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "isScanning check failed: " + e);
+        }
+        Log.d(TAG, "isScanning: false");
+        return false;
+    }
+
+    private boolean isLocalDeviceBusy() {
+        return isConnecting() || isScanning();
+    }
+
+    private boolean isAwareViaSupplicantSupported() {
+        return (mWifiNative.isUsingAidlMainlineSupplicantService()
+                || mWifiNative.isSupplicantAidlServiceVersionAtLeast(6))
+                && (mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_PC)
+                || mContext.getResources().getBoolean(
+                            R.bool.config_wifiAwareUseSupplicant));
+    }
+
+    private boolean isAwareRttViaSupplicantSupported() {
+        return isAwareViaSupplicantSupported()
+                && mSupplicantWifiRttController != null
+                && mSupplicantWifiRttController.isAwareRangingSupported();
     }
 
     /**
@@ -641,8 +743,10 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
             return;
         }
 
-        if (!(isProximityRangingFeatureSupported()
-                && isSupplicantHalProximityRangingFeatureSupported())) {
+        boolean isProximityRangingSupported = isProximityRangingFeatureSupported()
+                && isSupplicantHalProximityRangingFeatureSupported();
+        boolean isAwareSupported = isAwareViaSupplicantSupported();
+        if (!isProximityRangingSupported && !isAwareSupported) {
             return;
         }
         if (newState != WifiManager.WIFI_STATE_ENABLED
@@ -821,7 +925,9 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
                     mWifiConfigManager.getConfiguredNetworkWithPassword(translatedSsid,
                             securityType);
             if (wifiConfiguration != null) {
-                pasnConfig.setPassword(wifiConfiguration.preSharedKey);
+                // Strip enclosing quotes from preSharedKey before passing to PASN.
+                pasnConfig.setPassword(
+                        NativeUtil.removeEnclosingQuotes(wifiConfiguration.preSharedKey));
             }
         }
     }
@@ -888,13 +994,14 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
 
         // check if only Aware APs are ranged.
         boolean onlyAwareApRanged = request.mRttPeers.stream().allMatch(
-                config -> config.responderType == ResponderConfig.RESPONDER_AWARE);
+                config -> config.responderType == ResponderConfig.RESPONDER_AWARE
+                && (config.peerHandle != null || workSource != null));
         final Object attributionSource;
         if (onlyAwareApRanged && SdkLevel.isAtLeastT()) {
             // Special case: if only aware APs are ranged, then allow this request if the caller
             // has nearby permission.
             attributionSource = extras.getParcelable(
-                    WifiManager.EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE);
+                    WifiManager.EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE, AttributionSource.class);
             if (!mWifiPermissionsUtil.checkNearbyDevicesPermission(
                     (AttributionSource) attributionSource, true,
                     "wifi aware ranging")) {
@@ -991,15 +1098,19 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
         // Cache the capabilities
         mProximityRangingCapabilities = mSupplicantWifiRttController
                 .getProximityRangingCapabilities();
-        if (mProximityRangingCapabilities == null) {
-            Log.e(TAG, "Failed to get proximity ranging capabilities");
-            return false;
-        }
-        // Set the device name
-        mSupplicantWifiRttController.setProximityRangingDeviceName(mProximityRangingDeviceName);
-        // Set the device randomized MAC address
-        if (!updateProximityRangingMacAddressAndNotify()) {
-            Log.e(TAG, "Failed to set randomized MAC address");
+        if (mProximityRangingCapabilities != null && isProximityRangingFeatureSupported()) {
+            if (mProximityRangingDeviceName != null) {
+                // Set the device name
+                mSupplicantWifiRttController
+                        .setProximityRangingDeviceName(mProximityRangingDeviceName);
+            }
+            // Set the device randomized MAC address
+            if (!updateProximityRangingMacAddressAndNotify()) {
+                Log.e(TAG, "Failed to set randomized MAC address");
+                return false;
+            }
+        } else if (!mSupplicantWifiRttController.isAwareRangingSupported()) {
+            Log.e(TAG, "Neither Proximity Ranging nor Aware Ranging is supported");
             return false;
         }
         Log.d(TAG, "initializeSupplicantWifiRttController success");
@@ -1172,7 +1283,7 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
             } else if (mProximityRangingRandomizedMacAddress != null) {
                 try {
                     callback.onResult(mProximityRangingRandomizedMacAddress);
-                } catch (RemoteException e) {
+                } catch (Exception e) {
                     Log.e(TAG, "onResult: remote exception -- " + e);
                 }
             }
@@ -1216,6 +1327,7 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
         Objects.requireNonNull(callback, "Callback must not be null");
         Objects.requireNonNull(callingPackage, "packageName must not be null");
         enforceNetworkStackPermission();
+        mWifiPermissionsUtil.checkPackage(getMockableCallingUid(), callingPackage);
         if (VDBG) {
             Log.v(TAG, "startContinuousRanging: binder=" + binder + ", callingPackage="
                     + callingPackage + ", workSource=" + workSource + ", request=" + request
@@ -1417,7 +1529,7 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
                 try {
                     mProximityDetectionMacAddressCallbacks.getBroadcastItem(i).onResult(
                             macAddress);
-                } catch (RemoteException e) {
+                } catch (Exception e) {
                     Log.e(TAG, "onResult: remote exception -- " + e);
                 }
             }
@@ -1535,8 +1647,8 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
         private List<RttRequestInfo> mRttRequestQueue = new LinkedList<>();
         private Map<Integer, ContinuousRangingRequestInfo> mContinuousRangingSessions =
                 new HashMap<>();
+        private ContinuousRangingRequestInfo mPendingRetrySession = null;
         private WakeupMessage mRangingTimeoutMessage = null;
-        private WakeupMessage mContinuousRangingTimeoutMessage = null;
 
         RttServiceSynchronized(Looper looper) {
             mHandler = new Handler(looper);
@@ -1544,9 +1656,6 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
                     HAL_RANGING_TIMEOUT_TAG, () -> {
                 timeoutRangingRequest();
             });
-            mContinuousRangingTimeoutMessage = new WakeupMessage(mContext, mHandler,
-                    HAL_RANGING_TIMEOUT_TAG + " Continuous",
-                    this::timeoutContinuousRangingRequest);
         }
 
         private void cancelRanging(RttRequestInfo rri) {
@@ -1555,7 +1664,14 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
                 macAddresses.add(peer.macAddress);
             }
 
-            if (mWifiRttController != null) {
+            int responderType = rri.request.mRttPeers.isEmpty()
+                    ? ResponderConfig.RESPONDER_STA
+                    : rri.request.mRttPeers.get(0).responderType;
+
+            if (responderType == ResponderConfig.RESPONDER_AWARE
+                    && mSupplicantWifiRttController != null && isAwareRttViaSupplicantSupported()) {
+                mSupplicantWifiRttController.rangeCancel(rri.cmdId, macAddresses);
+            } else if (mWifiRttController != null) {
                 mWifiRttController.rangeCancel(rri.cmdId, macAddresses);
             } else {
                 Log.e(TAG, "Could not call cancelRanging, rttControllerHal is null");
@@ -1588,7 +1704,6 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
             if (isProximityRangingFeatureSupported()) {
                 cleanUpContinuousRangingSessions(0, null,
                         ContinuousRangingResultCallback.TERMINATE_REASON_UNKNOWN);
-                mContinuousRangingTimeoutMessage.cancel();
             }
         }
 
@@ -1643,6 +1758,28 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
             }
         }
 
+        private boolean matchesSessionWorkSourceOrUid(int uid, WorkSource workSource,
+                int sessionUid, WorkSource sessionWorkSource) {
+            if (uid == 0 && workSource == null) {
+                return true;
+            }
+            if (uid != 0 && sessionUid == uid) {
+                return true;
+            }
+            if (workSource != null && sessionWorkSource != null) {
+                sessionWorkSource.remove(workSource);
+                return sessionWorkSource.isEmpty();
+            }
+            return false;
+        }
+
+        /**
+         * Cleans up all continuous ranging sessions matching the given UID or WorkSource.
+         *
+         * Triggered on client stop request, binder death, or Wi-Fi disable.
+         * Active sessions are cancelled via Supplicant HAL and removed, while pending retry
+         * sessions are cancelled directly.
+         */
         private void cleanUpContinuousRangingSessions(int uid, WorkSource workSource,
                 @ContinuousRangingResultCallback.RangingTerminateReason int reason) {
             if (VDBG) {
@@ -1651,29 +1788,28 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
             }
             if (mSupplicantWifiRttController == null) return;
 
+            // 1. Find cmdids from active continuous ranging sessions, and cancel them
             List<Integer> cmdIdsToCancel = new ArrayList<>();
-            if (uid == 0 && workSource == null) { // A null worksource means cancel all
-                cmdIdsToCancel.addAll(mContinuousRangingSessions.keySet());
-            } else {
-                for (ContinuousRangingRequestInfo session : mContinuousRangingSessions.values()) {
-                    boolean match = (uid != 0 && session.mUid == uid);
-                    if (!match && workSource != null) {
-                        if (session.mWorkSource != null) {
-                            session.mWorkSource.remove(workSource);
-                            if (session.mWorkSource.isEmpty()) {
-                                match = true;
-                            }
-                        }
-                    }
-                    if (match) {
-                        cmdIdsToCancel.add(session.mCmdId);
-                    }
+            for (ContinuousRangingRequestInfo session : mContinuousRangingSessions.values()) {
+                if (matchesSessionWorkSourceOrUid(uid, workSource, session.mUid,
+                        session.mWorkSource)) {
+                    cmdIdsToCancel.add(session.mCmdId);
                 }
             }
 
             for (int cmdId : cmdIdsToCancel) {
                 mSupplicantWifiRttController.rangeCancel(cmdId, new ArrayList<>());
                 removeContinuousRangingSession(cmdId, reason);
+            }
+
+            // 2. Cancel the pending retry session if matches
+            if (mPendingRetrySession != null && matchesSessionWorkSourceOrUid(uid, workSource,
+                    mPendingRetrySession.mUid, mPendingRetrySession.mWorkSource)) {
+                Log.i(TAG, "cleanUpContinuousRangingSessions: cancelling pending session "
+                        + "for cmdId=" + mPendingRetrySession.mCmdId);
+                ContinuousRangingRequestInfo pendingSession = mPendingRetrySession;
+                mPendingRetrySession = null;
+                cleanUpContinuousSessionResources(pendingSession, reason);
             }
         }
 
@@ -1708,9 +1844,11 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
                 boolean isCalledFromPrivilegedContext, Object attributionSource) {
             mRttMetrics.recordRequest(workSource, request);
 
-            if (isProximityRangingFeatureSupported() && !mContinuousRangingSessions.isEmpty()) {
+            if (isProximityRangingFeatureSupported()
+                    && (!mContinuousRangingSessions.isEmpty()
+                    || mPendingRetrySession != null)) {
                 Log.e(TAG, "queueRangingRequest:"
-                        + " another continuous rtt session is active");
+                        + " another continuous rtt session is active or pending");
                 binder.unlinkToDeath(dr, 0);
                 try {
                     // TODO Define a new metrics for this
@@ -1812,6 +1950,33 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
                 }
             }
 
+            if (isLocalDeviceBusy() || isSingleShotRttActive()) {
+                if (VDBG) {
+                    Log.v(TAG, "executeNextRangingRequestIfPossible: single-shot RTT finished, "
+                            + "but local device is still connecting/scanning. Staying pending.");
+                }
+                return;
+            }
+
+            // Start pending continuous request if single-shot finished and local device is free
+            if (mPendingRetrySession != null) {
+                if (VDBG) {
+                    Log.v(TAG, "executeNextRangingRequestIfPossible: single-shot RTT finished "
+                            + "and local device free, starting pending continuous request");
+                }
+                drainPendingRetrySessions();
+                return;
+            }
+
+            // Suspend single-shot dispatching if a continuous session is active
+            if (!mContinuousRangingSessions.isEmpty()) {
+                if (VDBG) {
+                    Log.v(TAG, "executeNextRangingRequestIfPossible: suspended "
+                            + "because a continuous ranging session is active.");
+                }
+                return;
+            }
+
             if (mRttRequestQueue.size() == 0) {
                 if (VDBG) Log.v(TAG, "executeNextRangingRequestIfPossible: no requests pending");
                 return;
@@ -1874,27 +2039,53 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
 
             nextRequest.cmdId = mNextCommandId++;
             mLastRequestTimestamp = mClock.getWallClockMillis();
+            int responderType = nextRequest.request.mRttPeers.isEmpty()
+                    ? ResponderConfig.RESPONDER_STA
+                    : nextRequest.request.mRttPeers.get(0).responderType;
+            if (responderType == ResponderConfig.RESPONDER_AWARE
+                    && mSupplicantWifiRttController != null && isAwareRttViaSupplicantSupported()) {
+                if (mSupplicantWifiRttController.rangeRequest(
+                        nextRequest.cmdId, nextRequest.request)) {
+                    mRangingTimeoutMessage.schedule(
+                            mClock.getElapsedSinceBootMillis() + calculateRangeRequestTimeoutMs(
+                                    nextRequest.request.mRttPeers, mCapabilities));
+                    nextRequest.dispatchedToNative = true;
+                    return;
+                } else {
+                    Log.w(TAG, "RttServiceSynchronized.startRanging: "
+                            + "Supplicant rangeRequest failed, falling back to vendor HAL");
+                }
+            }
+
             if (mWifiRttController != null
-                    && mWifiRttController.rangeRequest(nextRequest.cmdId, nextRequest.request)) {
+                    && mWifiRttController.rangeRequest(
+                            nextRequest.cmdId, nextRequest.request)) {
                 mRangingTimeoutMessage.schedule(
                         mClock.getElapsedSinceBootMillis() + calculateRangeRequestTimeoutMs(
                                 nextRequest.request.mRttPeers, mCapabilities));
-            } else {
-                Log.w(TAG, "RttServiceSynchronized.startRanging: native rangeRequest call failed");
-                if (mWifiRttController == null) {
-                    Log.e(TAG, "mWifiRttController is null");
-                }
-                try {
-                    mRttMetrics.recordOverallStatus(
-                            WifiMetricsProto.WifiRttLog.OVERALL_HAL_FAILURE);
-                    nextRequest.callback.onRangingFailure(RangingResultCallback.STATUS_CODE_FAIL);
-                } catch (RemoteException e) {
-                    Log.e(TAG, "RttServiceSynchronized.startRanging: HAL request failed, callback "
-                            + "failed -- " + e);
-                }
-                executeNextRangingRequestIfPossible(true);
+                nextRequest.dispatchedToNative = true;
+                return;
             }
-            nextRequest.dispatchedToNative = true;
+
+            Log.w(TAG, "RttServiceSynchronized.startRanging: native rangeRequest call failed");
+            if (mWifiRttController == null) {
+                Log.e(TAG, "mWifiRttController is null");
+            }
+            if (mSupplicantWifiRttController == null && isAwareRttViaSupplicantSupported()) {
+                Log.e(TAG, "mSupplicantWifiRttController is null");
+            }
+            if (!isAwareRttViaSupplicantSupported()) {
+                Log.e(TAG, "isAwareRttViaSupplicantSupported is false");
+            }
+            try {
+                mRttMetrics.recordOverallStatus(
+                        WifiMetricsProto.WifiRttLog.OVERALL_HAL_FAILURE);
+                nextRequest.callback.onRangingFailure(RangingResultCallback.STATUS_CODE_FAIL);
+            } catch (RemoteException e) {
+                Log.e(TAG, "RttServiceSynchronized.startRanging: HAL request failed, callback "
+                        + "failed -- " + e);
+            }
+            executeNextRangingRequestIfPossible(true);
         }
 
         /**
@@ -2138,7 +2329,8 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
             }
 
             boolean onlyAwareApRanged = topOfQueueRequest.request.mRttPeers.stream().allMatch(
-                    config -> config.responderType == ResponderConfig.RESPONDER_AWARE);
+                    config -> config.responderType == ResponderConfig.RESPONDER_AWARE
+                    && (config.peerHandle != null || topOfQueueRequest.isCalledFromPrivilegedContext));
             boolean permissionGranted = false;
             if (onlyAwareApRanged && SdkLevel.isAtLeastT()) {
                 // Special case: if only aware APs are ranged, then allow this request if the caller
@@ -2222,9 +2414,9 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
                         ContinuousRangingResultCallback.FAILURE_REASON_RTT_BUSY);
                 return null;
             }
-            if (!mRttRequestQueue.isEmpty()) {
+            if (mPendingRetrySession != null) {
                 Log.e(TAG, "validateAndUpdateContinuousRangingRequest:"
-                        + " another single shot rtt session is active");
+                        + " another continuous rtt session is pending");
                 mRttMetrics.recordContinuousRangingStartStatus(
                         ContinuousRangingResultCallback.FAILURE_REASON_RTT_BUSY,
                         request);
@@ -2308,6 +2500,19 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
             } else {
                 newRequestBuilder.addResponder(responder);
             }
+            try {
+                newRequestBuilder.setRttBurstSize(request.getRttBurstSize());
+            } catch (IllegalArgumentException e) {
+                Log.e(TAG, "validateAndUpdateContinuousRangingRequest:" +
+                "setRttBurstSize failed -- " + e);
+                handleContinuousRangingRequestFailure(callback, binder, dr,
+                        ContinuousRangingResultCallback.FAILURE_REASON_GENERIC);
+                return null;
+            }
+            newRequestBuilder.setSecurityMode(request.getSecurityMode());
+            if (request.getVendorData() != null) {
+                newRequestBuilder.setVendorData(request.getVendorData());
+            }
             return newRequestBuilder.build();
         }
 
@@ -2331,41 +2536,68 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
             newRequest.mCallingFeatureId = callingFeatureId;
             newRequest.mRequest = updatedRequest;
             newRequest.mCallback = callback;
-            newRequest.mCmdId = mNextCommandId++;
             newRequest.mStartTimeMillis = mClock.getElapsedSinceBootMillis();
 
-            if (mSupplicantWifiRttController.rangeRequest(newRequest.mCmdId, newRequest.mRequest)) {
-                mRttMetrics.recordContinuousRangingStartStatus(0, newRequest.mRequest);
-                mContinuousRangingSessions.put(newRequest.mCmdId, newRequest);
-                // TODO: Send the same session timeout to HAL
-                mContinuousRangingTimeoutMessage.schedule(
-                        mClock.getElapsedSinceBootMillis() + HAL_PROXIMITY_RANGING_TIMEOUT_MS);
-            } else {
-                Log.e(TAG, "queueContinuousRangingRequest: rangeRequest call failed");
-                mRttMetrics.recordContinuousRangingStartStatus(
-                            ContinuousRangingResultCallback.FAILURE_REASON_GENERIC,
-                            newRequest.mRequest);
-                handleContinuousRangingRequestFailure(callback, binder, dr,
-                        ContinuousRangingResultCallback.FAILURE_REASON_GENERIC);
-            }
+            startContinuousRangingRequestInternal(newRequest);
         }
 
-        private void timeoutContinuousRangingRequest() {
+        private boolean isSingleShotRttActive() {
+            return !mRttRequestQueue.isEmpty() && mRttRequestQueue.get(0).dispatchedToNative;
+        }
+
+        private void startContinuousRangingRequestInternal(ContinuousRangingRequestInfo request) {
             if (mSupplicantWifiRttController == null) {
-                Log.e(TAG, "timeoutContinuousRangingRequest: SupplicantWifiRttController is null.");
+                Log.e(TAG, "startContinuousRangingRequestInternal: Controller is null");
+                mRttMetrics.recordContinuousRangingStartStatus(
+                        ContinuousRangingResultCallback.FAILURE_REASON_GENERIC,
+                        request.mRequest);
+                handleContinuousRangingRequestFailure(request.mCallback, request.mBinder,
+                        request.mDr, ContinuousRangingResultCallback.FAILURE_REASON_GENERIC);
+                mPendingRetrySession = null;
                 return;
             }
-            // For simplicity, timeout the oldest session. A better implementation might track
-            // timeouts per session.
-            if (mContinuousRangingSessions.isEmpty()) {
-                Log.w(TAG, "timeoutContinuousRangingRequest: but no sessions active!?");
+
+            if (request.mCmdId == 0) {
+                request.mCmdId = mNextCommandId++;
+            }
+
+            // Disarm any scheduled polling timer if the session starts early via a radio event
+            if (request.mPollingRetryRunnable != null) {
+                mHandler.removeCallbacks(request.mPollingRetryRunnable);
+                request.mPollingRetryRunnable = null;
+            }
+
+            if (isLocalDeviceBusy() || isSingleShotRttActive()) {
+                if (mVerboseLoggingEnabled) {
+                    Log.i(TAG, "startContinuousRangingRequestInternal: Device busy (connecting="
+                            + isConnecting() + ", scanning=" + isScanning()
+                            + ", singleShotActive=" + isSingleShotRttActive()
+                            + "), keeping request in pending slot for cmdId=" + request.mCmdId);
+                }
+                mPendingRetrySession = request;
                 return;
             }
-            int cmdIdToTimeout = mContinuousRangingSessions.keySet().iterator().next();
-            Log.i(TAG, "timeoutContinuousRangingRequest: cmdId=" + cmdIdToTimeout);
-            mSupplicantWifiRttController.rangeCancel(cmdIdToTimeout, new ArrayList<>());
-            removeContinuousRangingSession(cmdIdToTimeout,
-                    ContinuousRangingResultCallback.TERMINATE_REASON_TIMEOUT);
+
+            if (mPendingRetrySession == request) {
+                mPendingRetrySession = null;
+            }
+
+            if (mSupplicantWifiRttController.rangeRequest(request.mCmdId, request.mRequest)) {
+                mRttMetrics.recordContinuousRangingStartStatus(0, request.mRequest);
+                mContinuousRangingSessions.put(request.mCmdId, request);
+            } else {
+                Log.e(TAG, "startContinuousRangingRequestInternal: rangeRequest call failed "
+                        + "for cmdId=" + request.mCmdId);
+                mRttMetrics.recordContinuousRangingStartStatus(
+                            ContinuousRangingResultCallback.FAILURE_REASON_GENERIC,
+                            request.mRequest);
+                handleContinuousRangingRequestFailure(
+                        request.mCallback, request.mBinder, request.mDr,
+                        ContinuousRangingResultCallback.FAILURE_REASON_GENERIC);
+                mPendingRetrySession = null;
+                // Resume single-shot queue if start failed
+                executeNextRangingRequestIfPossible(false);
+            }
         }
 
         private void onContinuousRangingResults(int cmdId, List<RangingResult> results) {
@@ -2421,17 +2653,47 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
             return finalResults;
         }
 
-        @SuppressLint("NewApi")
-        private void removeContinuousRangingSession(int cmdId, int reason) {
-            mContinuousRangingTimeoutMessage.cancel();
-            ContinuousRangingRequestInfo session = mContinuousRangingSessions.remove(cmdId);
-            if (session == null) {
-                if (mVerboseLoggingEnabled) {
-                    Log.v(TAG, "removeContinuousRangingSession for unknown cmdId: " + cmdId);
-                }
-                return;
+        private boolean scheduleOtaNegotiationRetry(ContinuousRangingRequestInfo session,
+                int cmdId) {
+            if (session.mRetryCount >= MAX_POLLING_RETRIES) {
+                return false;
             }
+            mContinuousRangingSessions.remove(cmdId);
+            session.mRetryCount++;
+            mPendingRetrySession = session;
 
+            if (isLocalDeviceBusy() || isSingleShotRttActive()) {
+                if (mVerboseLoggingEnabled) {
+                    Log.i(TAG, "scheduleOtaNegotiationRetry: Local device busy, "
+                            + "deferring retry to pending slot for cmdId=" + cmdId);
+                }
+            } else {
+                if (mVerboseLoggingEnabled) {
+                    Log.i(TAG, "scheduleOtaNegotiationRetry: Peer busy, scheduling "
+                            + "polling retry #" + session.mRetryCount + " in "
+                            + POLLING_RETRY_INTERVAL_MS + " ms for cmdId=" + cmdId);
+                }
+                session.mPollingRetryRunnable = () ->
+                        startContinuousRangingRequestInternal(session);
+                mHandler.postDelayed(session.mPollingRetryRunnable, POLLING_RETRY_INTERVAL_MS);
+            }
+            return true;
+        }
+
+        /**
+         * Cleans up individual session resources (timers, metrics, callbacks, death recipient)
+         * for a terminating continuous ranging request.
+         *
+         * If all continuous ranging sessions (active and pending) have ended, this also rotates
+         * the Proximity Ranging MAC address/device name and resumes queued single-shot requests.
+         */
+        @SuppressLint("NewApi")
+        private void cleanUpContinuousSessionResources(ContinuousRangingRequestInfo session,
+                int reason) {
+            if (session.mPollingRetryRunnable != null) {
+                mHandler.removeCallbacks(session.mPollingRetryRunnable);
+                session.mPollingRetryRunnable = null;
+            }
             long durationMs = mClock.getElapsedSinceBootMillis() - session.mStartTimeMillis;
             int intervalMs = session.mRequest.mRttPeers.get(0).getProximityDetectionConfig()
                     .getContinuousRangingIntervalMillis();
@@ -2441,21 +2703,62 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
             try {
                 session.mCallback.onRangingStopped(reason);
             } catch (RemoteException e) {
-                Log.e(TAG, "removeContinuousRangingSession: callback exception -- " + e);
+                Log.e(TAG, "cleanUpContinuousSessionResources: callback exception -- " + e);
             }
             try {
                 session.mBinder.unlinkToDeath(session.mDr, 0);
             } catch (NoSuchElementException e) {
-                Log.e(TAG, "removeContinuousRangingSession: unlinkToDeath failed -- " + e);
+                Log.e(TAG, "cleanUpContinuousSessionResources: unlinkToDeath failed -- " + e);
             }
-            if (mContinuousRangingSessions.isEmpty()) {
+
+            if (mContinuousRangingSessions.isEmpty() && mPendingRetrySession == null) {
                 updateProximityRangingMacAddressAndNotify();
                 setProximityRangingDeviceName(generateProximityRangingRandomizedDeviceName());
                 if (mSupplicantWifiRttController != null) {
                     mSupplicantWifiRttController.setProximityRangingDeviceName(
                             mProximityRangingDeviceName);
                 }
+                executeNextRangingRequestIfPossible(false);
             }
+        }
+
+        /**
+         * Removes an active continuous ranging session by command ID.
+         *
+         * Triggered when Supplicant HAL reports session termination or when an active session
+         * is cancelled. If OTA negotiation failed and retries remain, the session is moved to
+         * the pending retry slot; otherwise, session resources are cleaned up.
+         */
+        @SuppressLint("NewApi")
+        private void removeContinuousRangingSession(int cmdId, int reason) {
+            ContinuousRangingRequestInfo session = mContinuousRangingSessions.get(cmdId);
+            if (session == null) {
+                if (mVerboseLoggingEnabled) {
+                    Log.v(TAG, "removeContinuousRangingSession for unknown cmdId: " + cmdId);
+                }
+                return;
+            }
+
+            if (reason == ContinuousRangingResultCallback.FAILURE_REASON_RTT_PD_NEGOTIATION_FAILED
+                    && scheduleOtaNegotiationRetry(session, cmdId)) {
+                return;
+            }
+
+            mContinuousRangingSessions.remove(cmdId);
+            cleanUpContinuousSessionResources(session, reason);
+        }
+
+        private void drainPendingRetrySessions() {
+            if (mPendingRetrySession == null || isLocalDeviceBusy() || isSingleShotRttActive()) {
+                return;
+            }
+            ContinuousRangingRequestInfo sessionToRetry = mPendingRetrySession;
+            mPendingRetrySession = null;
+            if (mVerboseLoggingEnabled) {
+                Log.i(TAG, "drainPendingRetrySessions: executing pending session for cmdId="
+                        + sessionToRetry.mCmdId);
+            }
+            startContinuousRangingRequestInternal(sessionToRetry);
         }
 
         /*
@@ -2571,7 +2874,6 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
             pw.println("  mRttRequestQueue: " + mRttRequestQueue);
             pw.println("  mRangingTimeoutMessage: " + mRangingTimeoutMessage);
             pw.println("  mContinuousRangingSessions: " + mContinuousRangingSessions);
-            pw.println("  mContinuousRangingTimeoutMessage: " + mContinuousRangingTimeoutMessage);
             pw.println("  mWifiRttController: " + mWifiRttController);
             pw.println("  mHalDeviceManager: " + mHalDeviceManager);
             mRttMetrics.dump(fd, pw, args);
@@ -2631,6 +2933,8 @@ public class RttServiceImpl extends IWifiRttManager.Stub {
         long mStartTimeMillis;
 
         int mCmdId = 0; // uninitialized cmdId value
+        int mRetryCount = 0;
+        Runnable mPollingRetryRunnable = null;
 
         @Override
         public String toString() {

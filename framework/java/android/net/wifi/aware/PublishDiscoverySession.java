@@ -18,7 +18,7 @@ package android.net.wifi.aware;
 
 import static com.android.wifi.flags.Flags.FLAG_MULTI_PEER_AWARE_DATAPATH;
 
-import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.util.Log;
 
@@ -34,7 +34,7 @@ import android.util.Log;
 public class PublishDiscoverySession extends DiscoverySession {
     private static final String TAG = "PublishDiscoverySession";
 
-    /** @hide */
+    @Hide
     public PublishDiscoverySession(WifiAwareManager manager, int clientId, int sessionId) {
         super(manager, clientId, sessionId);
     }
@@ -83,7 +83,6 @@ public class PublishDiscoverySession extends DiscoverySession {
      * @return true if framework accept the data path request successfully and start negotiation,
      *         false otherwise.
      */
-    @FlaggedApi(FLAG_MULTI_PEER_AWARE_DATAPATH)
     public boolean acceptDataPathRequest(@NonNull PeerHandle peerHandle,
             @NonNull AwareDataPathRequest request) {
         if (mTerminated) {
@@ -106,7 +105,6 @@ public class PublishDiscoverySession extends DiscoverySession {
      * @param peerHandle The peer's handle for the data path request.
      * @return true if the data path is rejected successfully, false otherwise.
      */
-    @FlaggedApi(FLAG_MULTI_PEER_AWARE_DATAPATH)
     public boolean rejectDataPathRequest(@NonNull PeerHandle peerHandle) {
         if (mTerminated) {
             return false;

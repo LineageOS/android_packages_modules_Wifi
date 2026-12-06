@@ -2,27 +2,6 @@ package: "com.android.wifi.flags"
 container: "com.android.wifi"
 
 flag {
-    name: "test_flag_function"
-    namespace: "wifi"
-    description: "This flag aim to test the flag release for wifi stack"
-    bug: "301145404"
-}
-
-flag {
-    name: "delay_save_to_store"
-    namespace: "wifi"
-    description: "Control the feature delay the save to store in batch to reduce the blocking time"
-    bug: "302172794"
-}
-
-flag {
-    name: "single_wifi_thread"
-    namespace: "wifi"
-    description: "Control the feature that move all Wifi service to a single thread"
-    bug: "302593617"
-}
-
-flag {
     name: "network_provider_battery_charging_status"
     is_exported: true
     namespace: "wifi"
@@ -163,14 +142,6 @@ flag {
 }
 
 flag {
-    name: "mainline_supplicant"
-    namespace: "wifi"
-    description: "Use the secondary supplicant binary stored in the mainline module"
-    bug: "365585450"
-    is_fixed_read_only: true
-}
-
-flag {
     name: "mlo_sap"
     is_exported: true
     namespace: "wifi"
@@ -239,16 +210,6 @@ flag {
     namespace: "wifi"
     description: "Updated P2P dialogs"
     bug: "349253691"
-    is_fixed_read_only: true
-}
-
-
-flag {
-    name: "multiple_mld_on_sap_supported"
-    is_exported: false
-    namespace: "wifi"
-    description: "Check driver capability when determining the number of supported MLD"
-    bug: "382023801"
     is_fixed_read_only: true
 }
 
@@ -376,13 +337,6 @@ flag {
 }
 
 flag {
-    name: "nl80211_proxy_enabled"
-    namespace: "wifi"
-    description: "Allow the Nl80211 proxy to be initialized"
-    bug: "344891670"
-}
-
-flag {
     name: "get_supported_interface_names"
     is_exported: true
     namespace: "wifi"
@@ -414,8 +368,6 @@ flag {
     bug: "391159870"
 }
 
-
-
 flag {
     name: "send_service_specific_info_in_bootstrapping_request"
     is_exported: true
@@ -430,13 +382,6 @@ flag {
     namespace: "wifi"
     description: "Add new API to set discovery channel for pairing"
     bug: "438011300"
-}
-
-flag {
-    name: "wifi_aware_supplicant_solution"
-    namespace: "wifi"
-    description: "Use the supplicant solution for wifi aware"
-    bug: "448421897"
 }
 
 flag {
@@ -456,18 +401,19 @@ flag {
 }
 
 flag {
-    name: "wificond_to_nl80211_migration"
-    namespace: "wifi"
-    description: "Migrate wificond functionality to direct nl80211 commands"
-    bug: "394409845"
-}
-
-flag {
     name: "wifi_p2p_connection_info"
     is_exported: true
     namespace: "wifi"
     description: "Add new API to get connection capabilities of current P2P connection"
     bug: "345584464"
+}
+
+flag {
+    name: "p2p_gc_network_agent"
+    is_exported: true
+    namespace: "wifi"
+    description: "Register a NetworkAgent for P2P Group Client connections."
+    bug: "452296385"
 }
 
 flag {
@@ -499,13 +445,6 @@ flag {
     namespace: "wifi"
     description: "API to get max supported Tx/Rx link speed for MLO links"
     bug: "385329999"
-}
-
-flag {
-    name: "upgrade_single_6ghz_hotspot_to_dual_band"
-    namespace: "wifi"
-    description: "Add option to temporarily upgrade single 6ghz hotspot config to dual band if available"
-    bug: "394409845"
 }
 
 flag {
@@ -543,6 +482,7 @@ flag {
     namespace: "wifi"
     description: "Monitoring softap traffic stats and shut it down when there is no active packets "
     bug: "475658391"
+    is_exported: true
 }
 
 flag {
@@ -551,3 +491,130 @@ flag {
     description: "Handle L2 data stall in ML scorer"
     bug: "458195756"
 }
+
+flag {
+    name: "aware_session_inactivity_timeout"
+    is_exported: false
+    namespace: "wifi"
+    description: "Terminates idle Wi-Fi Aware sessions after a specified period"
+    bug: "496498467"
+}
+
+flag {
+    name: "packet_reader_no_throw"
+    namespace: "wifi"
+    description: "Use NoThrow methods in PacketReader and related classes."
+    bug: "476434241"
+}
+
+flag {
+    name: "drop_connection_when_mac_configuration_fails"
+    namespace: "wifi"
+    description: "Enables a mechanism to drop the WiFi connection attempt when MAC configuration at the early phase of a connection"
+    bug: "477693075"
+}
+
+flag {
+    name: "managed_wifi_for_mum"
+    is_exported: true
+    namespace: "wifi"
+    description: "Manager wifi for multiple users in managed device"
+    bug: "452928378"
+}
+
+flag {
+    name: "enable_wifi_voip_detection_by_default"
+    namespace: "wifi"
+    description: "Enable wifi voip detection by default"
+    bug: "502611314"
+}
+
+flag {
+    name: "scan_mac_randomization_setting"
+    is_exported: true
+    namespace: "wifi"
+    description: "Add new API for setting scan mac randomization enabled/disabled"
+    bug: "508090519"
+}
+
+flag {
+    name: "disallow_suggested_network_as_package"
+    is_exported: true
+    namespace: "wifi"
+    description: "Add new API to disallow current suggested network as if called by the app"
+    bug: "472430601"
+}
+
+flag {
+    name: "validate_caller_package"
+    namespace: "wifi"
+    description: "Validate the caller-supplied package name in getMessenger against the calling UID."
+    bug: "501372486"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "aware_auto_pairing"
+    is_exported: true
+    namespace: "wifi"
+    description: "Control WifiAware offloaded auto-pairing during datapath setup phase"
+    bug: "499630081"
+}
+
+flag {
+    name: "suppress_apm_wifi_notification_on_restricted_watches"
+    namespace: "wifi"
+    description: "Suppress Airplane Mode Wi-Fi notification on watches paired in restricted mode"
+    bug: "499196429"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "wificond_replacement_apis"
+    is_exported: true
+    namespace: "wifi"
+    description: "Add new APIs to replace functionality provided by wificond/WifiNl80211Manager"
+    bug: "514838447"
+}
+
+flag {
+    name: "optimize_scan_detail_cache_size"
+    namespace: "wifi"
+    description: "Optimize ScanDetailCache size limits to reduce system_server heap usage."
+    bug: "520488015"
+}
+
+flag {
+    name: "new_ml_scorer"
+    namespace: "wifi"
+    description: "Enable the new ML scorer with new models."
+    bug: "422499598"
+}
+
+flag {
+    name: "suppress_scans_during_low_latency_d2d"
+    namespace: "wifi"
+    description: "Suppress externally triggered scans during low latency D2D connections"
+    bug: "475660638"
+}
+
+flag {
+    name: "deprecate_action_link_configuration_changed"
+    is_exported: true
+    namespace: "wifi"
+    description: "Deprecate ACTION_LINK_CONFIGURATION_CHANGED API"
+    bug: "509341540"
+}
+
+flag {
+    name: "softap_eht_beamforming"
+    namespace: "wifi"
+    description: "Enable EHT (802.11be) beamforming capabilities for SoftAP"
+    bug: "548536179"
+}
+
+

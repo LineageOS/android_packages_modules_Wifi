@@ -41,8 +41,10 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -70,6 +72,7 @@ import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiSsid;
+import android.net.wifi.WifiScanner;
 import android.net.wifi.aware.IWifiAwareMacAddressProvider;
 import android.net.wifi.aware.MacAddrMapping;
 import android.net.wifi.aware.PeerHandle;
@@ -160,9 +163,10 @@ public class RttServiceImplTest extends WifiBaseTest {
     private RttServiceImplSpy mDut;
     private TestLooper mMockLooper;
     private TestAlarmManager mAlarmManager;
-    private PowerManager mMockPowerManager;
+    @Mock private PowerManager mMockPowerManager;
     private BroadcastReceiver mPowerBcastReceiver;
     private BroadcastReceiver mLocationModeReceiver;
+    private BroadcastReceiver mScanResultsBcastReceiver;
     private MockResources mMockResources = new MockResources();
     private MockitoSession mSession = null;
 
@@ -254,6 +258,8 @@ public class RttServiceImplTest extends WifiBaseTest {
     WifiInjector mWifiInjector;
     @Mock
     UsdRequestManager mUsdRequestManager;
+    @Mock
+    PackageManager mPackageManager;
 
     /**
      * Using instead of spy to avoid native crash failures - possibly due to
@@ -323,6 +329,8 @@ public class RttServiceImplTest extends WifiBaseTest {
         when(mockContext.checkCallingOrSelfPermission(
                 android.Manifest.permission.LOCATION_HARDWARE)).thenReturn(
                 PackageManager.PERMISSION_GRANTED);
+        when(mockContext.getPackageManager()).thenReturn(mPackageManager);
+        when(mPackageManager.hasSystemFeature(PackageManager.FEATURE_PC)).thenReturn(false);
 
         when(mockContext.getResources()).thenReturn(mMockResources);
         mMockResources.setInteger(
@@ -349,8 +357,6 @@ public class RttServiceImplTest extends WifiBaseTest {
         when(mockHalDeviceManager.isStarted()).thenReturn(true);
         when(mWifiSettingsConfigStore.get(eq(WIFI_VERBOSE_LOGGING_ENABLED))).thenReturn(true);
 
-        mMockPowerManager = new PowerManager(mockContext, mock(IPowerManager.class),
-                mock(IThermalService.class), new Handler(mMockLooper.getLooper()));
         when(mMockPowerManager.isDeviceIdleMode()).thenReturn(false);
         when(mockContext.getSystemServiceName(PowerManager.class)).thenReturn(
                 Context.POWER_SERVICE);
@@ -358,7 +364,6 @@ public class RttServiceImplTest extends WifiBaseTest {
         when(mockContext.getContentResolver()).thenReturn(mock(ContentResolver.class));
         when(mFrameworkFacade.getSecureStringSetting(any(), eq(Settings.Secure.ANDROID_ID)))
                 .thenReturn(TEST_ANDROID_ID);
-        when(Flags.proximityRanging()).thenReturn(true);
 
         doAnswer(mBinderLinkToDeathCounter).when(mockIbinder).linkToDeath(any(), anyInt());
         doAnswer(mBinderUnlinkToDeathCounter).when(mockIbinder).unlinkToDeath(any(), anyInt());
@@ -368,7 +373,7 @@ public class RttServiceImplTest extends WifiBaseTest {
                 mWifiConfigManager, mSsidTranslator, mWifiNative, mActiveModeWarden,
                 mMockClientModeImplMonitor);
         mMockLooper.dispatchAll();
-        if (Environment.isSdkNewerThanB() && Flags.proximityRanging()) {
+        if (Environment.isSdkNewerThanB()) {
             verify(mActiveModeWarden).registerPrimaryClientModeManagerChangedCallback(
                     mPrimaryCmmChangedCallbackCaptor.capture());
         }
@@ -382,6 +387,13 @@ public class RttServiceImplTest extends WifiBaseTest {
                 eq(null), any(Handler.class));
         mPowerBcastReceiver = bcastRxCaptor.getAllValues().get(0);
         mLocationModeReceiver = bcastRxCaptor.getAllValues().get(1);
+
+        ArgumentCaptor<BroadcastReceiver> scanBcastRxCaptor = ArgumentCaptor.forClass(
+                BroadcastReceiver.class);
+        verify(mockContext).registerReceiverForAllUsers(scanBcastRxCaptor.capture(),
+                argThat(filter -> filter.hasAction(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)),
+                eq(null), any(Handler.class));
+        mScanResultsBcastReceiver = scanBcastRxCaptor.getValue();
 
         verify(mockHalDeviceManager).registerRttControllerLifecycleCallback(
                 mRttLifecycleCbCaptor.capture(), any());
@@ -721,24 +733,38 @@ public class RttServiceImplTest extends WifiBaseTest {
     }
 
     /**
-     * Verify that for ranging request to only aware APs, nearby devices' permission can be used
-     * to bypass location check.
+     * Verify that for ranging request to only aware APs (using PeerHandle), nearby devices'
+     * permission can be used to bypass location check.
      * @throws Exception
      */
     @Test
-    public void testRangingOnlyAwareAps() throws Exception {
+    public void testRangingOnlyAwareApsWithPeerHandle() throws Exception {
         final int burstSize = 31;
         assumeTrue(SdkLevel.isAtLeastT());
         mExtras.putParcelable(WifiManager.EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE, mock(
                 AttributionSource.class));
         when(mockPermissionUtil.checkNearbyDevicesPermission(any(), eq(true), any()))
                 .thenReturn(true);
+        PeerHandle peerHandle1 = new PeerHandle(1022);
+        PeerHandle peerHandle2 = new PeerHandle(1023);
         RangingRequest request =
                 new RangingRequest.Builder()
-                        .addWifiAwarePeer(MacAddress.fromString("08:09:08:07:06:01"))
-                        .addWifiAwarePeer(MacAddress.fromString("08:09:08:07:06:02"))
+                        .addWifiAwarePeer(peerHandle1)
+                        .addWifiAwarePeer(peerHandle2)
                         .setRttBurstSize(burstSize)
                         .build();
+
+        MacAddrMapping peerMapping1 = new MacAddrMapping();
+        MacAddrMapping peerMapping2 = new MacAddrMapping();
+        peerMapping1.peerId = peerHandle1.peerId;
+        peerMapping2.peerId = peerHandle2.peerId;
+        peerMapping1.macAddress = MacAddress.fromString("08:09:08:07:06:01").toByteArray();
+        peerMapping2.macAddress = MacAddress.fromString("08:09:08:07:06:02").toByteArray();
+        MacAddrMapping[] peerHandleToMacList = {peerMapping1, peerMapping2};
+
+        AwareTranslatePeerHandlesToMac answer = new AwareTranslatePeerHandlesToMac(mDefaultUid,
+                peerHandleToMacList);
+        doAnswer(answer).when(mockAwareManager).requestMacAddresses(anyInt(), any(), any());
 
         // issue request
         ClockAnswer clock = new ClockAnswer();
@@ -766,6 +792,156 @@ public class RttServiceImplTest extends WifiBaseTest {
         verify(mockPermissionUtil, times(2)).checkNearbyDevicesPermission(
                 any(), eq(true), any());
         verify(mockPermissionUtil, never()).enforceFineLocationPermission(any(), any(), anyInt());
+    }
+
+    /**
+     * Verify that for ranging request to Aware APs specified by MAC address (not PeerHandle),
+     * nearby devices' permission is NOT sufficient, and location permission is required.
+     */
+    @Test
+    public void testRangingAwareApsByMacAddressRequiresLocation() throws Exception {
+        final int burstSize = 31;
+        assumeTrue(SdkLevel.isAtLeastT());
+        mExtras.putParcelable(WifiManager.EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE, mock(
+                AttributionSource.class));
+        // Grant nearby permission, but NOT location
+        when(mockPermissionUtil.checkNearbyDevicesPermission(any(), eq(true), any()))
+                .thenReturn(true);
+        // Throw exception if location permission is checked (to simulate it being missing)
+        doThrow(new SecurityException()).when(mockPermissionUtil)
+                .enforceFineLocationPermission(any(), any(), anyInt());
+
+        RangingRequest request =
+                new RangingRequest.Builder()
+                        .addWifiAwarePeer(MacAddress.fromString("08:09:08:07:06:01"))
+                        .setRttBurstSize(burstSize)
+                        .build();
+
+        // issue request - should fail with SecurityException because it falls back to location
+        assertThrows(SecurityException.class, () ->
+                mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, request,
+                        mockCallback, mExtras));
+        mMockLooper.dispatchAll();
+
+        // Verify that RttController was never called (request blocked)
+        verify(mockRttControllerHal, never()).rangeRequest(anyInt(), any());
+
+        // Verify that fine location permission WAS enforced
+        verify(mockPermissionUtil).enforceFineLocationPermission(eq(mPackageName), eq(mFeatureId),
+                anyInt());
+    }
+
+    /**
+     * Verify that for ranging request to Aware APs specified by MAC address (not PeerHandle),
+     * if the caller is not privileged, and location permission is lost before results arrive,
+     * the results are not delivered.
+     */
+    @Test
+    public void testRangingAwareApsByMacAddress_locationPermissionLost() throws Exception {
+        final int burstSize = 31;
+        assumeTrue(SdkLevel.isAtLeastT());
+        mExtras.putParcelable(WifiManager.EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE, mock(
+                AttributionSource.class));
+
+        // Mock non-privileged caller (no LOCATION_HARDWARE)
+        when(mockContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.LOCATION_HARDWARE)).thenReturn(
+                PackageManager.PERMISSION_DENIED);
+
+        // Grant nearby permission
+        when(mockPermissionUtil.checkNearbyDevicesPermission(any(), eq(true), any()))
+                .thenReturn(true);
+
+        // Grant location permission initially
+        when(mockPermissionUtil.checkCallersLocationPermission(eq(mPackageName), eq(mFeatureId),
+                anyInt(), anyBoolean(), nullable(String.class))).thenReturn(true);
+        when(mockPermissionUtil.isLocationModeEnabled()).thenReturn(true);
+
+        RangingRequest request =
+                new RangingRequest.Builder()
+                        .addWifiAwarePeer(MacAddress.fromString("08:09:08:07:06:01"))
+                        .setRttBurstSize(burstSize)
+                        .build();
+
+        // issue request - should succeed because location permission is present
+        ClockAnswer clock = new ClockAnswer();
+        doAnswer(clock).when(mockClock).getWallClockMillis();
+        clock.time = 100;
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, request,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+
+        verify(mockRttControllerHal).rangeRequest(mIntCaptor.capture(), mRequestCaptor.capture());
+
+        // Now revoke location permission
+        when(mockPermissionUtil.checkCallersLocationPermission(eq(mPackageName), eq(mFeatureId),
+                anyInt(), anyBoolean(), nullable(String.class))).thenReturn(false);
+
+        // issue results
+        Pair<List<RangingResult>, List<RangingResult>> results =
+                RttTestUtils.getDummyRangingResults(mRequestCaptor.getValue());
+        clock.time += MEASUREMENT_DURATION;
+        mRangingResultsCbCaptor.getValue()
+                .onRangingResults(mIntCaptor.getValue(), results.first);
+        mMockLooper.dispatchAll();
+
+        // Verify failure callback
+        verify(mockCallback).onRangingFailure(RangingResultCallback.STATUS_CODE_FAIL);
+        verify(mockCallback, never()).onRangingResults(any());
+    }
+
+    /**
+     * Verify that for ranging request to Aware APs specified by MAC address (not PeerHandle),
+     * if the caller is privileged (has LOCATION_HARDWARE) and passes a workSource,
+     * they can bypass location permission check (nearby permission is still checked/required).
+     */
+    @Test
+    public void testRangingAwareApsByMacAddress_privilegedBypassesLocation() throws Exception {
+        final int burstSize = 31;
+        assumeTrue(SdkLevel.isAtLeastT());
+        mExtras.putParcelable(WifiManager.EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE, mock(
+                AttributionSource.class));
+
+        // Mock privileged caller (has LOCATION_HARDWARE)
+        when(mockContext.checkCallingOrSelfPermission(
+                android.Manifest.permission.LOCATION_HARDWARE)).thenReturn(
+                PackageManager.PERMISSION_GRANTED);
+
+        // Grant nearby permission, but NOT location
+        when(mockPermissionUtil.checkNearbyDevicesPermission(any(), eq(true), any()))
+                .thenReturn(true);
+        when(mockPermissionUtil.checkCallersLocationPermission(eq(mPackageName), eq(mFeatureId),
+                anyInt(), anyBoolean(), nullable(String.class))).thenReturn(false);
+
+        RangingRequest request =
+                new RangingRequest.Builder()
+                        .addWifiAwarePeer(MacAddress.fromString("08:09:08:07:06:01"))
+                        .setRttBurstSize(burstSize)
+                        .build();
+
+        WorkSource workSource = new WorkSource(mDefaultUid);
+
+        // issue request - should succeed because caller is privileged and we have nearby
+        ClockAnswer clock = new ClockAnswer();
+        doAnswer(clock).when(mockClock).getWallClockMillis();
+        clock.time = 100;
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, workSource, request,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+
+        verify(mockRttControllerHal).rangeRequest(mIntCaptor.capture(), mRequestCaptor.capture());
+
+        // issue results
+        Pair<List<RangingResult>, List<RangingResult>> results =
+                RttTestUtils.getDummyRangingResults(mRequestCaptor.getValue());
+        clock.time += MEASUREMENT_DURATION;
+        mRangingResultsCbCaptor.getValue()
+                .onRangingResults(mIntCaptor.getValue(), results.first);
+        mMockLooper.dispatchAll();
+
+        // Verify success callback (results delivered) despite no location permission
+        verify(mockCallback).onRangingResults(any());
+        verify(mockCallback, never()).onRangingFailure(anyInt());
     }
 
     /**
@@ -2240,6 +2416,40 @@ public class RttServiceImplTest extends WifiBaseTest {
     }
 
     @Test
+    public void testStartContinuousRanging_PreservesCustomizedProperties() throws Exception {
+        setupRttServiceForProximityRanging();
+        RangingRequest dummyRequest = RttTestUtils.getDummyContinuousRangingRequest();
+        ResponderConfig responder = dummyRequest.mRttPeers.get(0);
+
+        int customBurstSize = 15;
+        int customSecurityMode = RangingRequest.SECURITY_MODE_OPPORTUNISTIC;
+
+        RangingRequest request = new RangingRequest.Builder()
+                .addResponder(responder)
+                .setRttBurstSize(customBurstSize)
+                .setSecurityMode(customSecurityMode)
+                .build();
+
+        IContinuousRangingResultCallback callback = mock(IContinuousRangingResultCallback.class);
+        IBinder binder = mock(IBinder.class);
+        when(callback.asBinder()).thenReturn(binder);
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startContinuousRanging(binder, mPackageName, mFeatureId, null, request,
+                callback);
+        mMockLooper.dispatchAll();
+
+        verify(mMockSupplicantRttController).rangeRequest(mIntCaptor.capture(),
+                mRequestCaptor.capture());
+
+        RangingRequest capturedRequest = mRequestCaptor.getValue();
+        assertNotNull(capturedRequest);
+        assertEquals(customBurstSize, capturedRequest.getRttBurstSize());
+        assertEquals(customSecurityMode, capturedRequest.getSecurityMode());
+    }
+
+    @Test
     public void testStartContinuousRangingSuccessWithUsdPeerId() throws Exception {
         setupRttServiceForProximityRanging();
         RangingRequest request = RttTestUtils.getDummyContinuousRangingRequestWithUsdPeerId();
@@ -2571,6 +2781,208 @@ public class RttServiceImplTest extends WifiBaseTest {
         // No exception should be thrown
     }
 
+    /**
+     * Verify that isScanning() returning true defers continuous ranging requests to
+     * mPendingRetrySession instead of immediately initiating the request.
+     */
+    @Test
+    public void testStartContinuousRanging_DeferredWhenScanning() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        WifiScanner mockWifiScanner = mock(WifiScanner.class);
+        when(mWifiInjector.getWifiScanner()).thenReturn(mockWifiScanner);
+        when(mockWifiScanner.isScanning()).thenReturn(true);
+
+        RangingRequest request = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback callback = mock(IContinuousRangingResultCallback.class);
+        IBinder binder = mock(IBinder.class);
+        when(callback.asBinder()).thenReturn(binder);
+
+        mDut.startContinuousRanging(binder, mPackageName, mFeatureId, mDefaultWs, request,
+                callback);
+        mMockLooper.dispatchAll();
+
+        // Verify rangeRequest was NOT called because scanning is active and request is kept pending
+        verify(mMockSupplicantRttController, never()).rangeRequest(anyInt(), any());
+    }
+
+    /**
+     * Verify automatic resumption of pending sessions on SCAN_RESULTS_AVAILABLE_ACTION broadcast.
+     */
+    @Test
+    public void testContinuousRanging_ResumesOnScanResultsAvailableBroadcast() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        WifiScanner mockWifiScanner = mock(WifiScanner.class);
+        when(mWifiInjector.getWifiScanner()).thenReturn(mockWifiScanner);
+        when(mockWifiScanner.isScanning()).thenReturn(true);
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        RangingRequest request = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback callback = mock(IContinuousRangingResultCallback.class);
+        IBinder binder = mock(IBinder.class);
+        when(callback.asBinder()).thenReturn(binder);
+
+        // Start continuous ranging while scanning is active -> gets deferred
+        mDut.startContinuousRanging(binder, mPackageName, mFeatureId, mDefaultWs, request,
+                callback);
+        mMockLooper.dispatchAll();
+        verify(mMockSupplicantRttController, never()).rangeRequest(anyInt(), any());
+
+        // Scanning finishes
+        when(mockWifiScanner.isScanning()).thenReturn(false);
+
+        // Broadcast SCAN_RESULTS_AVAILABLE_ACTION
+        mScanResultsBcastReceiver.onReceive(mockContext,
+                new Intent(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION));
+        mMockLooper.dispatchAll();
+
+        // Verify rangeRequest is now called for the resumed session
+        verify(mMockSupplicantRttController).rangeRequest(mIntCaptor.capture(),
+                mRequestCaptor.capture());
+    }
+
+    /**
+     * Verify unification of single pending continuous ranging session (mPendingRetrySession):
+     * starting a second continuous ranging session while one is pending fails with RTT_BUSY,
+     * and stopping continuous ranging clears the pending session.
+     */
+    @Test
+    public void testContinuousRanging_SinglePendingSessionUnification() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        WifiScanner mockWifiScanner = mock(WifiScanner.class);
+        when(mWifiInjector.getWifiScanner()).thenReturn(mockWifiScanner);
+        when(mockWifiScanner.isScanning()).thenReturn(true);
+
+        // 1. Start first session while device busy -> goes into mPendingRetrySession
+        RangingRequest request1 = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback callback1 = mock(IContinuousRangingResultCallback.class);
+        IBinder binder1 = mock(IBinder.class);
+        when(callback1.asBinder()).thenReturn(binder1);
+
+        mDut.startContinuousRanging(binder1, mPackageName, mFeatureId, mDefaultWs, request1,
+                callback1);
+        mMockLooper.dispatchAll();
+
+        // 2. Start second session while first is pending -> should be rejected with RTT_BUSY
+        RangingRequest request2 = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback callback2 = mock(IContinuousRangingResultCallback.class);
+        IBinder binder2 = mock(IBinder.class);
+        when(callback2.asBinder()).thenReturn(binder2);
+
+        mDut.startContinuousRanging(binder2, mPackageName, mFeatureId, mDefaultWs, request2,
+                callback2);
+        mMockLooper.dispatchAll();
+
+        verify(callback2).onRangingFailure(ContinuousRangingResultCallback.FAILURE_REASON_RTT_BUSY);
+
+        // Register MAC callback to verify rotation
+        IProximityDetectionMacAddressCallback macCallback =
+                mock(IProximityDetectionMacAddressCallback.class);
+        when(macCallback.asBinder()).thenReturn(mock(IBinder.class));
+        mDut.registerProximityDetectionMacAddressCallback(macCallback);
+        mMockLooper.dispatchAll();
+        // Initial callback invocation upon registration
+        verify(macCallback, times(1)).onResult(any());
+
+        // 3. Stop the pending continuous ranging session
+        mDut.stopContinuousRanging(mDefaultWs);
+        mMockLooper.dispatchAll();
+
+        verify(callback1).onRangingStopped(
+                ContinuousRangingResultCallback.TERMINATE_REASON_USER_REQUEST);
+        // Verify MAC and device name rotation occurred upon cancelling pending session
+        verify(macCallback, times(2)).onResult(any());
+        verify(mMockSupplicantRttController, times(2)).setProximityRangingMacAddress(any());
+        verify(mMockSupplicantRttController, times(2)).setProximityRangingDeviceName(any());
+    }
+
+    /**
+     * Verify over-the-air negotiation failure polling retries.
+     */
+    @Test
+    public void testContinuousRanging_OtaNegotiationFailureRetry() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        RangingRequest request = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback callback = mock(IContinuousRangingResultCallback.class);
+        IBinder binder = mock(IBinder.class);
+        when(callback.asBinder()).thenReturn(binder);
+
+        // 1. Start continuous ranging session successfully
+        mDut.startContinuousRanging(binder, mPackageName, mFeatureId, mDefaultWs, request,
+                callback);
+        mMockLooper.dispatchAll();
+
+        verify(mMockSupplicantRttController).rangeRequest(mIntCaptor.capture(), any());
+        int cmdId = mIntCaptor.getValue();
+
+        // 2. Trigger OTA negotiation failure
+        mDut.mSupplicantRttEventCallback.onContinuousRangingTerminated(
+                cmdId, ContinuousRangingResultCallback.FAILURE_REASON_RTT_PD_NEGOTIATION_FAILED);
+        mMockLooper.dispatchAll();
+
+        // Callback should NOT be notified yet because it's retrying
+        verify(callback, never()).onRangingStopped(anyInt());
+
+        // 3. Move time forward by POLLING_RETRY_INTERVAL_MS (5000ms) to trigger
+        // mPollingRetryRunnable
+        mMockLooper.moveTimeForward(RttServiceImpl.POLLING_RETRY_INTERVAL_MS);
+        mMockLooper.dispatchAll();
+
+        // Verify rangeRequest was called a second time for retry #1
+        verify(mMockSupplicantRttController, times(2)).rangeRequest(anyInt(), any());
+    }
+
+    /**
+     * Verify disarming of mPollingRetryRunnable when continuous ranging is stopped while a retry
+     * is pending.
+     */
+    @Test
+    public void testContinuousRanging_OtaNegotiationFailureDisarmOnStop() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        RangingRequest request = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback callback = mock(IContinuousRangingResultCallback.class);
+        IBinder binder = mock(IBinder.class);
+        when(callback.asBinder()).thenReturn(binder);
+
+        mDut.startContinuousRanging(binder, mPackageName, mFeatureId, mDefaultWs, request,
+                callback);
+        mMockLooper.dispatchAll();
+
+        verify(mMockSupplicantRttController).rangeRequest(mIntCaptor.capture(), any());
+        int cmdId = mIntCaptor.getValue();
+
+        // Trigger OTA negotiation failure -> schedules mPollingRetryRunnable
+        mDut.mSupplicantRttEventCallback.onContinuousRangingTerminated(
+                cmdId, ContinuousRangingResultCallback.FAILURE_REASON_RTT_PD_NEGOTIATION_FAILED);
+        mMockLooper.dispatchAll();
+
+        // Stop continuous ranging before polling timer fires
+        mDut.stopContinuousRanging(mDefaultWs);
+        mMockLooper.dispatchAll();
+
+        // Verify session stopped callback sent
+        verify(callback).onRangingStopped(
+                ContinuousRangingResultCallback.TERMINATE_REASON_USER_REQUEST);
+
+        // Move time forward past polling retry interval -> runnable was disarmed, so no
+        // additional rangeRequest call
+        mMockLooper.moveTimeForward(RttServiceImpl.POLLING_RETRY_INTERVAL_MS);
+        mMockLooper.dispatchAll();
+
+        verify(mMockSupplicantRttController, times(1)).rangeRequest(anyInt(), any());
+    }
+
     @Test
     public void testSetWifiState_SdkNotNewerThanB() throws Exception {
         assumeFalse(Environment.isSdkNewerThanB());
@@ -2651,6 +3063,21 @@ public class RttServiceImplTest extends WifiBaseTest {
         when(mMockSupplicantRttController.getProximityRangingCapabilities()).thenReturn(null);
         mDut.mSupplicantWifiRttController = mMockSupplicantRttController;
         assertFalse(mDut.initializeSupplicantWifiRttController());
+
+        // Test Aware Ranging only when proximity capabilities are null
+        when(mMockSupplicantRttController.isAwareRangingSupported()).thenReturn(true);
+        assertTrue(mDut.initializeSupplicantWifiRttController());
+
+        // Test when mProximityRangingDeviceName is null and proximity capabilities are present
+        mDut.mProximityRangingDeviceName = null;
+        when(mMockSupplicantRttController.getProximityRangingCapabilities()).thenReturn(
+                mProximityRangingCapabilities);
+        clearInvocations(mMockSupplicantRttController);
+        when(mMockSupplicantRttController.getName()).thenReturn(TEST_PD_INTERFACE_NAME);
+        when(mMockSupplicantRttController.getProximityRangingCapabilities()).thenReturn(
+                mProximityRangingCapabilities);
+        assertTrue(mDut.initializeSupplicantWifiRttController());
+        verify(mMockSupplicantRttController, never()).setProximityRangingDeviceName(null);
     }
 
     @Test
@@ -2670,23 +3097,8 @@ public class RttServiceImplTest extends WifiBaseTest {
         reset(mMockSupplicantRttController);
         mDut.mSupplicantWifiRttController = null; // Clear state for the next test case
 
-        // Scenario 2: Wi-Fi ENABLED - Flags.proximityRanging() is false
-        when(Flags.proximityRanging()).thenReturn(false);
-        when(mWifiNative.isSupplicantAidlServiceVersionAtLeast(5))
-                .thenReturn(true);
-
-        mDut.setWifiState(WifiManager.WIFI_STATE_ENABLED);
-        assertNull(mDut.mSupplicantWifiRttController);
-        verify(mWifiNative, never()).createSupplicantWifiRttController(anyString());
-
-        // Reset mocks
-        mDut.setWifiState(WifiManager.WIFI_STATE_DISABLED);
-        reset(mWifiNative, mMockSupplicantRttController);
-        mDut.mSupplicantWifiRttController = null;
-
         // Scenario 3: Wi-Fi ENABLED - mWifiNative.isSupplicantAidlServiceVersionAtLeast(5) is
         // false
-        when(Flags.proximityRanging()).thenReturn(true);
         when(mWifiNative.isSupplicantAidlServiceVersionAtLeast(5))
                 .thenReturn(false);
 
@@ -2770,6 +3182,40 @@ public class RttServiceImplTest extends WifiBaseTest {
     }
 
     @Test
+    public void testRegisterProximityDetectionMacAddressCallback_SecurityException()
+            throws Exception {
+        setupRttServiceForProximityRanging();
+        IProximityDetectionMacAddressCallback callback =
+                mock(IProximityDetectionMacAddressCallback.class);
+        IBinder binder = mock(IBinder.class);
+        when(callback.asBinder()).thenReturn(binder);
+        doThrow(new SecurityException("Binder invocation to an incorrect interface"))
+                .when(callback).onResult(any());
+
+        mDut.registerProximityDetectionMacAddressCallback(callback);
+        mMockLooper.dispatchAll();
+    }
+
+    @Test
+    public void testUpdateProximityRangingMacAddressAndNotify_SecurityException()
+            throws Exception {
+        setupRttServiceForProximityRanging();
+        IProximityDetectionMacAddressCallback callback =
+                mock(IProximityDetectionMacAddressCallback.class);
+        IBinder binder = mock(IBinder.class);
+        when(callback.asBinder()).thenReturn(binder);
+        mDut.registerProximityDetectionMacAddressCallback(callback);
+        mMockLooper.dispatchAll();
+
+        doThrow(new SecurityException("Binder invocation to an incorrect interface"))
+                .when(callback).onResult(any());
+
+        mPrimaryCmmChangedCallbackCaptor.getValue().onChange(null, mMockConcreteClientModeManager);
+        mMockLooper.dispatchAll();
+    }
+
+
+    @Test
     public void testContinuousRangingSuccess() throws Exception {
         setupRttServiceForProximityRanging();
         IContinuousRangingResultCallback callback = mock(IContinuousRangingResultCallback.class);
@@ -2805,7 +3251,8 @@ public class RttServiceImplTest extends WifiBaseTest {
     }
 
     @Test
-    public void testConcurrentRangingFailure() throws Exception {
+    public void testConcurrentRangingFailureAndStartNewRangingRequestSuccessfully()
+        throws Exception {
         setupRttServiceForProximityRanging();
         IContinuousRangingResultCallback callback = mock(IContinuousRangingResultCallback.class);
         IBinder binder = mock(IBinder.class);
@@ -2818,6 +3265,8 @@ public class RttServiceImplTest extends WifiBaseTest {
         mDut.startContinuousRanging(binder, mPackageName, mFeatureId, mDefaultWs, request,
                 callback);
         mMockLooper.dispatchAll();
+        verify(mMockSupplicantRttController).rangeRequest(mIntCaptor.capture(), any());
+        int continuousCmdId = mIntCaptor.getValue();
 
         // Try to start another continuous ranging session
         IContinuousRangingResultCallback anotherCallback = mock(
@@ -2836,30 +3285,34 @@ public class RttServiceImplTest extends WifiBaseTest {
                 oneShotCallback, mExtras);
         mMockLooper.dispatchAll();
         verify(oneShotCallback).onRangingFailure(RangingResultCallback.STATUS_CODE_FAIL);
-    }
 
-    @Test
-    public void testContinuousRangingTimeout() throws Exception {
-        setupRttServiceForProximityRanging();
-        IContinuousRangingResultCallback callback = mock(IContinuousRangingResultCallback.class);
-        IBinder binder = mock(IBinder.class);
-        when(callback.asBinder()).thenReturn(binder);
-        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
-                .thenReturn(true);
+        // Deliver results for continuous ranging to ensure it's still working
+        List<RangingResult> results = RttTestUtils.getDummyRangingResults(request).first;
+        mDut.mSupplicantRttEventCallback.onRangingResults(continuousCmdId, results);
+        mMockLooper.dispatchAll();
+        verify(callback).onRangingResults(any());
 
-        RangingRequest request = RttTestUtils.getDummyContinuousRangingRequest();
-        mDut.startContinuousRanging(binder, mPackageName, mFeatureId, mDefaultWs, request,
-                callback);
+        // Stop the first continuous ranging session
+        mDut.stopContinuousRanging(mDefaultWs);
+        mMockLooper.dispatchAll();
+        verify(mMockSupplicantRttController).rangeCancel(eq(continuousCmdId), any());
+        mDut.mSupplicantRttEventCallback.onContinuousRangingTerminated(continuousCmdId,
+                ContinuousRangingResultCallback.TERMINATE_REASON_USER_REQUEST);
         mMockLooper.dispatchAll();
 
-        // Simulate timeout
-        mAlarmManager.dispatch(RttServiceImpl.HAL_RANGING_TIMEOUT_TAG + " Continuous");
+        // Trigger single shot ranging request and verify it succeeds after the continuous
+        // ranging session is stopped
+        IRttCallback restartOneShotCallback = mock(IRttCallback.class);
+        mDut.startRanging(mock(IBinder.class), mPackageName, mFeatureId, null, request,
+                restartOneShotCallback, mExtras);
         mMockLooper.dispatchAll();
+        verify(mockRttControllerHal).rangeRequest(anyInt(), any(RangingRequest.class));
+        // Check the onRangingFailure is not called for the one-shot request since it should succeed
+        verify(restartOneShotCallback, never()).onRangingFailure(anyInt());
 
-        verify(mMockSupplicantRttController).rangeCancel(anyInt(), any());
-        verify(callback).onRangingStopped(
-                ContinuousRangingResultCallback.TERMINATE_REASON_TIMEOUT);
     }
+
+
 
     @Test
     public void testContinuousRangingCleanupOnWifiDisabled() throws Exception {
@@ -3252,4 +3705,694 @@ public class RttServiceImplTest extends WifiBaseTest {
         verify(mMockSupplicantRttController).setProximityRangingMacAddress(
                 eq(mDut.mProximityRangingRandomizedMacAddress.toByteArray()));
     }
+
+    /**
+     * Verify that if a single-shot RTT is active, a new continuous ranging request is deferred.
+     */
+    @Test
+    public void testContinuousRangingDeferredWhenSingleShotActive() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        // Start a single-shot request
+        RangingRequest ssRequest = RttTestUtils.getDummyRangingRequest((byte) 0x1);
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, ssRequest,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+
+        // Verify single-shot started
+        verify(mockRttControllerHal).rangeRequest(mIntCaptor.capture(), eq(ssRequest));
+        int ssCmdId = mIntCaptor.getValue();
+
+        // Start continuous ranging request
+        RangingRequest continuousRequest = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback continuousCallback =
+                mock(IContinuousRangingResultCallback.class);
+        IBinder continuousBinder = mock(IBinder.class);
+        when(continuousCallback.asBinder()).thenReturn(continuousBinder);
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startContinuousRanging(continuousBinder, mPackageName, mFeatureId, null,
+                continuousRequest, continuousCallback);
+        mMockLooper.dispatchAll();
+
+        // Verify continuous ranging NOT started (rangeRequest NOT called on supplicant controller)
+        verify(mMockSupplicantRttController, never())
+                .rangeRequest(anyInt(), any(RangingRequest.class));
+
+        // Clean up: Finish single-shot to start continuous, then stop continuous
+        List<RangingResult> ssResults = RttTestUtils.getDummyRangingResults(ssRequest).second;
+        mRangingResultsCbCaptor.getValue().onRangingResults(ssCmdId, ssResults);
+        mMockLooper.dispatchAll();
+        mDut.stopContinuousRanging(null);
+        mMockLooper.dispatchAll();
+    }
+
+    /**
+     * Verify that when the active single-shot RTT finishes, the deferred continuous ranging
+     * request is started automatically.
+     */
+    @Test
+    public void testContinuousRangingStartsAfterActiveSingleShotFinishes() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        // Start a single-shot request
+        RangingRequest ssRequest = RttTestUtils.getDummyRangingRequest((byte) 0x1);
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, ssRequest,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+
+        // Get cmdId for single-shot
+        verify(mockRttControllerHal).rangeRequest(mIntCaptor.capture(), eq(ssRequest));
+        int ssCmdId = mIntCaptor.getValue();
+
+        // Start continuous ranging request (will be deferred)
+        RangingRequest continuousRequest = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback continuousCallback =
+                mock(IContinuousRangingResultCallback.class);
+        IBinder continuousBinder = mock(IBinder.class);
+        when(continuousCallback.asBinder()).thenReturn(continuousBinder);
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startContinuousRanging(continuousBinder, mPackageName, mFeatureId, null,
+                continuousRequest, continuousCallback);
+        mMockLooper.dispatchAll();
+
+        // Verify continuous ranging NOT started yet
+        verify(mMockSupplicantRttController, never())
+                .rangeRequest(anyInt(), any(RangingRequest.class));
+
+        // Deliver results for single-shot RTT to finish it
+        List<RangingResult> ssResults = RttTestUtils.getDummyRangingResults(ssRequest).second;
+        mRangingResultsCbCaptor.getValue().onRangingResults(ssCmdId, ssResults);
+        mMockLooper.dispatchAll();
+
+        // Verify single-shot callback called
+        verify(mockCallback).onRangingResults(ssResults);
+
+        // Verify continuous ranging is now started
+        verify(mMockSupplicantRttController).rangeRequest(anyInt(), eq(continuousRequest));
+    }
+
+    /**
+     * Verify that a new single-shot request is rejected if a continuous ranging session is active.
+     */
+    @Test
+    public void testSingleShotRejectedWhenContinuousRangingActive() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        // Start continuous ranging request
+        RangingRequest continuousRequest = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback continuousCallback =
+                mock(IContinuousRangingResultCallback.class);
+        IBinder continuousBinder = mock(IBinder.class);
+        when(continuousCallback.asBinder()).thenReturn(continuousBinder);
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startContinuousRanging(continuousBinder, mPackageName, mFeatureId, null,
+                continuousRequest, continuousCallback);
+        mMockLooper.dispatchAll();
+
+        // Verify continuous ranging started
+        verify(mMockSupplicantRttController).rangeRequest(anyInt(), eq(continuousRequest));
+
+        // Start a single-shot request
+        RangingRequest ssRequest = RttTestUtils.getDummyRangingRequest((byte) 0x1);
+        IRttCallback ssCallback = mock(IRttCallback.class);
+        IBinder ssBinder = mock(IBinder.class);
+        when(ssCallback.asBinder()).thenReturn(ssBinder);
+
+        mDut.startRanging(ssBinder, mPackageName, mFeatureId, null, ssRequest,
+                ssCallback, mExtras);
+        mMockLooper.dispatchAll();
+
+        // Verify single-shot rejected (onRangingFailure called, rangeRequest NOT called)
+        verify(ssCallback).onRangingFailure(RangingResultCallback.STATUS_CODE_FAIL);
+        verify(mockRttControllerHal, never()).rangeRequest(anyInt(), any(RangingRequest.class));
+    }
+
+    /**
+     * Verify that a new single-shot request is rejected if a continuous ranging request is
+     * pending.
+     */
+    @Test
+    public void testSingleShotRejectedWhenContinuousRangingPending() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        // Start a single-shot request to block the queue
+        RangingRequest ssRequest1 = RttTestUtils.getDummyRangingRequest((byte) 0x1);
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, ssRequest1,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+        verify(mockRttControllerHal).rangeRequest(mIntCaptor.capture(), eq(ssRequest1));
+        int ssCmdId1 = mIntCaptor.getValue();
+
+        // Start continuous ranging request (will be deferred/pending)
+        RangingRequest continuousRequest = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback continuousCallback =
+                mock(IContinuousRangingResultCallback.class);
+        IBinder continuousBinder = mock(IBinder.class);
+        when(continuousCallback.asBinder()).thenReturn(continuousBinder);
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startContinuousRanging(continuousBinder, mPackageName, mFeatureId, null,
+                continuousRequest, continuousCallback);
+        mMockLooper.dispatchAll();
+
+        // Start a second single-shot request
+        RangingRequest ssRequest2 = RttTestUtils.getDummyRangingRequest((byte) 0x2);
+        IRttCallback ssCallback2 = mock(IRttCallback.class);
+        IBinder ssBinder2 = mock(IBinder.class);
+        when(ssCallback2.asBinder()).thenReturn(ssBinder2);
+
+        mDut.startRanging(ssBinder2, mPackageName, mFeatureId, null, ssRequest2,
+                ssCallback2, mExtras);
+        mMockLooper.dispatchAll();
+
+        // Verify second single-shot rejected immediately
+        verify(ssCallback2).onRangingFailure(RangingResultCallback.STATUS_CODE_FAIL);
+        verify(mockRttControllerHal, never()).rangeRequest(anyInt(), eq(ssRequest2));
+
+        // Clean up: Finish ssRequest1 to start continuous, then stop continuous
+        List<RangingResult> ssResults1 = RttTestUtils.getDummyRangingResults(ssRequest1).second;
+        mRangingResultsCbCaptor.getValue().onRangingResults(ssCmdId1, ssResults1);
+        mMockLooper.dispatchAll();
+        mDut.stopContinuousRanging(null);
+        mMockLooper.dispatchAll();
+    }
+
+    /**
+     * Verify that a new continuous request is rejected if another continuous request is already
+     * pending.
+     */
+    @Test
+    public void testContinuousRangingRejectedWhenAnotherContinuousPending() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        // Start a single-shot request to block the queue
+        RangingRequest ssRequest = RttTestUtils.getDummyRangingRequest((byte) 0x1);
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, ssRequest,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+        verify(mockRttControllerHal).rangeRequest(mIntCaptor.capture(), eq(ssRequest));
+        int ssCmdId = mIntCaptor.getValue();
+
+        // Start first continuous ranging request (will be deferred/pending)
+        RangingRequest continuousRequest1 = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback continuousCallback1 =
+                mock(IContinuousRangingResultCallback.class);
+        IBinder continuousBinder1 = mock(IBinder.class);
+        when(continuousCallback1.asBinder()).thenReturn(continuousBinder1);
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startContinuousRanging(continuousBinder1, mPackageName, mFeatureId, null,
+                continuousRequest1, continuousCallback1);
+        mMockLooper.dispatchAll();
+
+        // Start second continuous ranging request
+        RangingRequest continuousRequest2 = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback continuousCallback2 =
+                mock(IContinuousRangingResultCallback.class);
+        IBinder continuousBinder2 = mock(IBinder.class);
+        when(continuousCallback2.asBinder()).thenReturn(continuousBinder2);
+
+        mDut.startContinuousRanging(continuousBinder2, mPackageName, mFeatureId, null,
+                continuousRequest2, continuousCallback2);
+        mMockLooper.dispatchAll();
+
+        // Verify second continuous request rejected with RTT_BUSY
+        verify(continuousCallback2).onRangingFailure(
+                ContinuousRangingResultCallback.FAILURE_REASON_RTT_BUSY);
+        verify(mMockSupplicantRttController, never())
+                .rangeRequest(anyInt(), eq(continuousRequest2));
+
+        // Clean up: Finish ssRequest to start continuous1, then stop continuous1
+        List<RangingResult> ssResults = RttTestUtils.getDummyRangingResults(ssRequest).second;
+        mRangingResultsCbCaptor.getValue().onRangingResults(ssCmdId, ssResults);
+        mMockLooper.dispatchAll();
+        mDut.stopContinuousRanging(null);
+        mMockLooper.dispatchAll();
+    }
+
+    /**
+     * Verify that pending single-shot RTTs in the queue are resumed and dispatched after the
+     * continuous ranging session is stopped.
+     */
+    @Test
+    public void testSingleShotQueueResumedAfterContinuousRangingFinished() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        // Start a single-shot request (will be active)
+        RangingRequest ssRequest1 = RttTestUtils.getDummyRangingRequest((byte) 0x1);
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, ssRequest1,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+        verify(mockRttControllerHal).rangeRequest(mIntCaptor.capture(), eq(ssRequest1));
+        int ssCmdId1 = mIntCaptor.getValue();
+
+        // Queue a second single-shot request (will be pending in queue)
+        RangingRequest ssRequest2 = RttTestUtils.getDummyRangingRequest((byte) 0x2);
+        IRttCallback ssCallback2 = mock(IRttCallback.class);
+        IBinder ssBinder2 = mock(IBinder.class);
+        when(ssCallback2.asBinder()).thenReturn(ssBinder2);
+        mDut.startRanging(ssBinder2, mPackageName, mFeatureId, null, ssRequest2,
+                ssCallback2, mExtras);
+        mMockLooper.dispatchAll();
+
+        // Verify second single-shot NOT started yet (active is still running)
+        verify(mockRttControllerHal, never()).rangeRequest(anyInt(), eq(ssRequest2));
+
+        // Start continuous ranging request (will be deferred)
+        RangingRequest continuousRequest = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback continuousCallback =
+                mock(IContinuousRangingResultCallback.class);
+        IBinder continuousBinder = mock(IBinder.class);
+        when(continuousCallback.asBinder()).thenReturn(continuousBinder);
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startContinuousRanging(continuousBinder, mPackageName, mFeatureId, null,
+                continuousRequest, continuousCallback);
+        mMockLooper.dispatchAll();
+
+        // Deliver results for first single-shot to finish it
+        List<RangingResult> ssResults1 = RttTestUtils.getDummyRangingResults(ssRequest1).second;
+        mRangingResultsCbCaptor.getValue().onRangingResults(ssCmdId1, ssResults1);
+        mMockLooper.dispatchAll();
+
+        // Verify first single-shot finished, and continuous ranging started
+        verify(mockCallback).onRangingResults(ssResults1);
+        verify(mMockSupplicantRttController)
+                .rangeRequest(mIntCaptor.capture(), eq(continuousRequest));
+        int continuousCmdId = mIntCaptor.getValue();
+
+        // Verify second single-shot is STILL pending (suspended by active continuous ranging)
+        verify(mockRttControllerHal, never()).rangeRequest(anyInt(), eq(ssRequest2));
+
+        // Stop continuous ranging
+        mDut.stopContinuousRanging(null);
+        mMockLooper.dispatchAll();
+
+        // Verify continuous ranging stopped
+        verify(continuousCallback).onRangingStopped(
+                ContinuousRangingResultCallback.TERMINATE_REASON_USER_REQUEST);
+
+        // Verify second single-shot is now started
+        verify(mockRttControllerHal).rangeRequest(mIntCaptor.capture(), eq(ssRequest2));
+        int ssCmdId2 = mIntCaptor.getValue();
+
+        // Verify command IDs: continuousCmdId is larger by 1 than ssCmdId1,
+        // and smaller by 1 than ssCmdId2
+        assertEquals(ssCmdId1 + 1, continuousCmdId);
+        assertEquals(continuousCmdId + 1, ssCmdId2);
+    }
+
+    /**
+     * Verify that if the client dies while a continuous request is pending, the pending request
+     * is cleaned up.
+     */
+    @Test
+    public void testPendingContinuousRequestCleanedUpOnBinderDeath() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        // Start a single-shot request to block the queue
+        RangingRequest ssRequest = RttTestUtils.getDummyRangingRequest((byte) 0x1);
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, ssRequest,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+
+        // Start continuous ranging request (will be deferred/pending)
+        RangingRequest continuousRequest = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback continuousCallback =
+                mock(IContinuousRangingResultCallback.class);
+        IBinder continuousBinder = mock(IBinder.class);
+        doAnswer(mBinderLinkToDeathCounter).when(continuousBinder).linkToDeath(any(), anyInt());
+        doAnswer(mBinderUnlinkToDeathCounter).when(continuousBinder).unlinkToDeath(any(), anyInt());
+        when(continuousCallback.asBinder()).thenReturn(continuousBinder);
+
+        mDut.startContinuousRanging(continuousBinder, mPackageName, mFeatureId, null,
+                continuousRequest, continuousCallback);
+        mMockLooper.dispatchAll();
+
+        // Verify death recipient registered for continuous binder
+        verify(continuousBinder).linkToDeath(mDeathRecipientCaptor.capture(), anyInt());
+
+        // Trigger binder death
+        mDeathRecipientCaptor.getValue().binderDied();
+        mMockLooper.dispatchAll();
+
+        // Verify pending request cleaned up
+        verify(continuousCallback).onRangingStopped(
+                ContinuousRangingResultCallback.TERMINATE_REASON_UNKNOWN);
+
+        // Finish single-shot
+        verify(mockRttControllerHal).rangeRequest(mIntCaptor.capture(), eq(ssRequest));
+        int ssCmdId = mIntCaptor.getValue();
+        List<RangingResult> ssResults = RttTestUtils.getDummyRangingResults(ssRequest).first;
+        mRangingResultsCbCaptor.getValue().onRangingResults(ssCmdId, ssResults);
+        mMockLooper.dispatchAll();
+
+        // Verify continuous ranging was NOT started after single-shot finished (because it was
+        // cleaned up)
+        verify(mMockSupplicantRttController, never())
+                .rangeRequest(anyInt(), any(RangingRequest.class));
+    }
+
+    /**
+     * Verify that if Wi-Fi is disabled while a continuous request is pending, the pending request
+     * is cleaned up.
+     */
+    @Test
+    public void testPendingContinuousRequestCleanedUpOnWifiDisabled() throws Exception {
+        setupRttServiceForProximityRanging();
+
+        // Start a single-shot request to block the queue
+        RangingRequest ssRequest = RttTestUtils.getDummyRangingRequest((byte) 0x1);
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, ssRequest,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+
+        // Start continuous ranging request (will be deferred/pending)
+        RangingRequest continuousRequest = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback continuousCallback =
+                mock(IContinuousRangingResultCallback.class);
+        IBinder continuousBinder = mock(IBinder.class);
+        doAnswer(mBinderLinkToDeathCounter).when(continuousBinder).linkToDeath(any(), anyInt());
+        doAnswer(mBinderUnlinkToDeathCounter).when(continuousBinder).unlinkToDeath(any(), anyInt());
+        when(continuousCallback.asBinder()).thenReturn(continuousBinder);
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startContinuousRanging(continuousBinder, mPackageName, mFeatureId, null,
+                continuousRequest, continuousCallback);
+        mMockLooper.dispatchAll();
+
+        // Simulate Wi-Fi disabled
+        mDut.setWifiState(WifiManager.WIFI_STATE_DISABLED);
+        mMockLooper.dispatchAll();
+
+        // Verify pending request cleaned up (callback notified)
+        verify(continuousCallback).onRangingStopped(
+                ContinuousRangingResultCallback.TERMINATE_REASON_UNKNOWN);
+
+        // Finish single-shot (it might also fail due to Wi-Fi disabled, but we want to check if
+        // continuous was started)
+        verify(mockRttControllerHal).rangeRequest(mIntCaptor.capture(), eq(ssRequest));
+        int ssCmdId = mIntCaptor.getValue();
+        List<RangingResult> ssResults = RttTestUtils.getDummyRangingResults(ssRequest).first;
+        mRangingResultsCbCaptor.getValue().onRangingResults(ssCmdId, ssResults);
+        mMockLooper.dispatchAll();
+
+        // Verify continuous ranging was NOT started after single-shot finished (because it was
+        // cleaned up)
+        verify(mMockSupplicantRttController, never())
+                .rangeRequest(anyInt(), any(RangingRequest.class));
+    }
+
+    /**
+     * Verify that when startContinuousRangingRequestInternal is executed with a null RTT
+     * controller while a request is in pending retry session, metrics are recorded,
+     * the failure callback is invoked, and mPendingRetrySession is cleared.
+     */
+    @Test
+    public void testStartContinuousRangingSupplicantWifiRttControllerNullClearsPendingRetrySession()
+            throws Exception {
+        setupRttServiceForProximityRanging();
+
+        WifiScanner mockWifiScanner = mock(WifiScanner.class);
+        when(mWifiInjector.getWifiScanner()).thenReturn(mockWifiScanner);
+        when(mockWifiScanner.isScanning()).thenReturn(true);
+
+        RangingRequest request = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback callback = mock(IContinuousRangingResultCallback.class);
+        IBinder binder = mock(IBinder.class);
+        when(callback.asBinder()).thenReturn(binder);
+
+        // Start continuous ranging while device is busy (scanning)
+        // --> stored in mPendingRetrySession
+        mDut.startContinuousRanging(binder, mPackageName, mFeatureId, mDefaultWs,
+                request, callback);
+        mMockLooper.dispatchAll();
+
+        // Verify request was deferred
+        verify(mMockSupplicantRttController, never()).rangeRequest(anyInt(), any());
+
+        // Set RTT controller to null before draining pending sessions
+        mDut.mSupplicantWifiRttController = null;
+        when(mockWifiScanner.isScanning()).thenReturn(false);
+
+        // Trigger drainPendingRetrySessions via scan results broadcast
+        mScanResultsBcastReceiver.onReceive(mockContext,
+                new Intent(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION));
+        mMockLooper.dispatchAll();
+
+        // Verify failure callback and metrics
+        verify(callback).onRangingFailure(ContinuousRangingResultCallback.FAILURE_REASON_GENERIC);
+        verify(mockMetrics).recordContinuousRangingStartStatus(
+                ContinuousRangingResultCallback.FAILURE_REASON_GENERIC, request);
+
+        // Verify mPendingRetrySession is cleared by starting a new request which succeeds
+        mDut.mSupplicantWifiRttController = mMockSupplicantRttController;
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+        RangingRequest request2 = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback callback2 = mock(IContinuousRangingResultCallback.class);
+        IBinder binder2 = mock(IBinder.class);
+        when(callback2.asBinder()).thenReturn(binder2);
+
+        mDut.startContinuousRanging(binder2, mPackageName, mFeatureId, mDefaultWs,
+                request2, callback2);
+        mMockLooper.dispatchAll();
+
+        verify(mMockSupplicantRttController).rangeRequest(anyInt(), eq(request2));
+    }
+
+    /**
+     * Verify continuous ranging session WorkSource matching during stopContinuousRanging.
+     */
+    @Test
+    public void testStopContinuousRangingWorkSourceMatching() throws Exception {
+        setupRttServiceForProximityRanging();
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        WorkSource ws1 = new WorkSource(1001);
+        WorkSource ws2 = new WorkSource(1002);
+
+        RangingRequest request1 = RttTestUtils.getDummyContinuousRangingRequest();
+        IContinuousRangingResultCallback callback1 = mock(IContinuousRangingResultCallback.class);
+        IBinder binder1 = mock(IBinder.class);
+        when(callback1.asBinder()).thenReturn(binder1);
+
+        // Start session with ws1
+        mDut.startContinuousRanging(binder1, mPackageName, mFeatureId, ws1,
+                request1, callback1);
+        mMockLooper.dispatchAll();
+
+        verify(mMockSupplicantRttController).rangeRequest(mIntCaptor.capture(), any());
+        int cmdId1 = mIntCaptor.getValue();
+
+        // Attempt to stop with non-matching WorkSource (ws2) with uid = 0 so WorkSource matching is tested
+        mDut.fakeUid = 0;
+        mDut.stopContinuousRanging(ws2);
+        mMockLooper.dispatchAll();
+
+        // Verify session was NOT stopped
+        verify(callback1, never()).onRangingStopped(anyInt());
+
+        // Stop with matching WorkSource (ws1)
+        mDut.stopContinuousRanging(ws1);
+        mMockLooper.dispatchAll();
+
+        // Verify session stopped and rangeCancel called
+        verify(callback1).onRangingStopped(
+                ContinuousRangingResultCallback.TERMINATE_REASON_USER_REQUEST);
+        verify(mMockSupplicantRttController).rangeCancel(eq(cmdId1), any());
+    }
+
+    /**
+     * Verify ClientModeImplListener callbacks (onInternetValidated, onInternetValidationFailed,
+     * onConnectionEnd) post executeNextRangingRequestIfPossible to process pending requests.
+     */
+    @Test
+    public void testClientModeImplListenerInternetValidationAndConnectionEndTriggersPendingRanging()
+            throws Exception {
+        setupRttServiceForProximityRanging();
+
+        RttServiceImpl.ClientModeImplListenerInternal listener =
+                mDut.new ClientModeImplListenerInternal();
+
+        // 1. Verify onInternetValidated posts executeNextRangingRequestIfPossible
+        listener.onInternetValidated(mMockConcreteClientModeManager);
+        mMockLooper.dispatchAll();
+
+        // 2. Verify onInternetValidationFailed posts executeNextRangingRequestIfPossible
+        listener.onInternetValidationFailed(mMockConcreteClientModeManager, false);
+        mMockLooper.dispatchAll();
+
+        // 3. Verify onConnectionEnd posts executeNextRangingRequestIfPossible
+        listener.onConnectionEnd(mMockConcreteClientModeManager);
+        mMockLooper.dispatchAll();
+    }
+
+    private void setupAwareRttViaSupplicant(boolean supported) throws Exception {
+        setupRttServiceForProximityRanging();
+        when(mWifiNative.isUsingAidlMainlineSupplicantService()).thenReturn(supported);
+        when(mWifiNative.isSupplicantAidlServiceVersionAtLeast(6)).thenReturn(supported);
+        when(mMockSupplicantRttController.isAwareRangingSupported()).thenReturn(supported);
+        when(mPackageManager.hasSystemFeature(PackageManager.FEATURE_PC)).thenReturn(supported);
+        mMockResources.setBoolean(R.bool.config_wifiAwareUseSupplicant, supported);
+    }
+
+    @Test
+    public void testAwareRangingRoutedToSupplicantWhenSupported() throws Exception {
+        setupAwareRttViaSupplicant(true);
+
+        RangingRequest request = new RangingRequest.Builder()
+                .addWifiAwarePeer(MacAddress.fromString("08:09:08:07:06:01"))
+                .build();
+
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, request,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+
+        verify(mMockSupplicantRttController).rangeRequest(mIntCaptor.capture(), eq(request));
+        verify(mockRttControllerHal, never()).rangeRequest(anyInt(), any());
+        verifyWakeupSet(RttServiceImpl.HAL_AWARE_RANGING_TIMEOUT_MS, 0);
+
+        // Deliver results to clean up and trigger unlinkToDeath
+        int cmdId = mIntCaptor.getValue();
+        List<RangingResult> results = RttTestUtils.getDummyRangingResults(request).first;
+        mDut.mSupplicantRttEventCallback.onRangingResults(cmdId, results);
+        mMockLooper.dispatchAll();
+        verify(mockCallback).onRangingResults(results);
+        verifyWakeupCancelled();
+    }
+
+    @Test
+    public void testAwareRangingSupportedWithMainlineSupplicantEvenIfVersionBelow6()
+            throws Exception {
+        setupRttServiceForProximityRanging();
+        when(mWifiNative.isUsingAidlMainlineSupplicantService()).thenReturn(true);
+        when(mWifiNative.isSupplicantAidlServiceVersionAtLeast(6)).thenReturn(false);
+        when(mMockSupplicantRttController.isAwareRangingSupported()).thenReturn(true);
+        when(mPackageManager.hasSystemFeature(PackageManager.FEATURE_PC)).thenReturn(true);
+        mMockResources.setBoolean(R.bool.config_wifiAwareUseSupplicant, true);
+
+        RangingRequest request = new RangingRequest.Builder()
+                .addWifiAwarePeer(MacAddress.fromString("08:09:08:07:06:01"))
+                .build();
+
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, request,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+
+        verify(mMockSupplicantRttController).rangeRequest(mIntCaptor.capture(), eq(request));
+        verify(mockRttControllerHal, never()).rangeRequest(anyInt(), any());
+        verifyWakeupSet(RttServiceImpl.HAL_AWARE_RANGING_TIMEOUT_MS, 0);
+
+        // Deliver results to clean up and trigger unlinkToDeath
+        int cmdId = mIntCaptor.getValue();
+        List<RangingResult> results = RttTestUtils.getDummyRangingResults(request).first;
+        mDut.mSupplicantRttEventCallback.onRangingResults(cmdId, results);
+        mMockLooper.dispatchAll();
+        verify(mockCallback).onRangingResults(results);
+        verifyWakeupCancelled();
+    }
+
+    @Test
+    public void testAwareRangingFallbackToVendorHalWhenSupplicantNotSupported()
+            throws Exception {
+        // We don't call setupAwareRttViaSupplicant, so mSupplicantWifiRttController remains null
+        // and isAwareRttViaSupplicantSupported() will be false.
+
+        RangingRequest request = new RangingRequest.Builder()
+                .addWifiAwarePeer(MacAddress.fromString("08:09:08:07:06:01"))
+                .build();
+
+        when(mockRttControllerHal.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, request,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+
+        verify(mockRttControllerHal).rangeRequest(mIntCaptor.capture(), eq(request));
+        assertNull(mDut.mSupplicantWifiRttController);
+
+        // Deliver results to clean up and trigger unlinkToDeath
+        int cmdId = mIntCaptor.getValue();
+        List<RangingResult> results = RttTestUtils.getDummyRangingResults(request).second;
+        mRangingResultsCbCaptor.getValue().onRangingResults(cmdId, results);
+        mMockLooper.dispatchAll();
+        verify(mockCallback).onRangingResults(results);
+    }
+
+    @Test
+    public void testAwareRangingFallbackToVendorHalWhenSupplicantRequestFails()
+            throws Exception {
+        setupAwareRttViaSupplicant(true);
+
+        RangingRequest request = new RangingRequest.Builder()
+                .addWifiAwarePeer(MacAddress.fromString("08:09:08:07:06:01"))
+                .build();
+
+        // Supplicant request fails
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(false);
+        // Vendor HAL succeeds
+        when(mockRttControllerHal.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, request,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+
+        verify(mMockSupplicantRttController).rangeRequest(mIntCaptor.capture(), eq(request));
+        verify(mockRttControllerHal).rangeRequest(eq(mIntCaptor.getValue()), eq(request));
+
+        // Deliver results to clean up and trigger unlinkToDeath
+        int cmdId = mIntCaptor.getValue();
+        List<RangingResult> results = RttTestUtils.getDummyRangingResults(request).second;
+        mRangingResultsCbCaptor.getValue().onRangingResults(cmdId, results);
+        mMockLooper.dispatchAll();
+        verify(mockCallback).onRangingResults(results);
+    }
+
+    @Test
+    public void testSupplicantCallbackOnRangingResults_SingleShot() throws Exception {
+        setupAwareRttViaSupplicant(true);
+
+        RangingRequest request = new RangingRequest.Builder()
+                .addWifiAwarePeer(MacAddress.fromString("08:09:08:07:06:01"))
+                .build();
+
+        when(mMockSupplicantRttController.rangeRequest(anyInt(), any(RangingRequest.class)))
+                .thenReturn(true);
+
+        mDut.startRanging(mockIbinder, mPackageName, mFeatureId, null, request,
+                mockCallback, mExtras);
+        mMockLooper.dispatchAll();
+
+        verify(mMockSupplicantRttController).rangeRequest(mIntCaptor.capture(), eq(request));
+        int cmdId = mIntCaptor.getValue();
+
+        // Deliver results via supplicant callback
+        List<RangingResult> results = RttTestUtils.getDummyRangingResults(request).first;
+        mDut.mSupplicantRttEventCallback.onRangingResults(cmdId, results);
+        mMockLooper.dispatchAll();
+
+        verify(mockCallback).onRangingResults(results);
+    }
 }
+

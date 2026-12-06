@@ -400,6 +400,17 @@ public class WifiNetworkSuggestionsManager {
             config.getNetworkSelectionStatus().setConnectChoiceRssi(connectChoiceRssi);
             if (carrierInfoManager != null) {
                 config.subscriptionId = carrierInfoManager.getBestMatchSubscriptionId(config);
+                if (!TextUtils.isEmpty(config.FQDN) && wns.passpointConfiguration != null
+                        && config.subscriptionId
+                        != wns.passpointConfiguration.getSubscriptionId()) {
+                    // Update the cached unique ID (profile key) of the suggestion's
+                    // WifiConfiguration when the subscription ID is dynamically resolved.
+                    // This prevents profile key mismatch during nomination/connection.
+                    PasspointConfiguration copy = new PasspointConfiguration(
+                            wns.passpointConfiguration);
+                    copy.setSubscriptionId(config.subscriptionId);
+                    config.setPasspointUniqueId(copy.getUniqueId());
+                }
                 // shouldDisableMacRandomization checks if the SSID matches with a SSID configured
                 // in CarrierConfigManger for the provided subscriptionId.
                 if (carrierInfoManager.shouldDisableMacRandomization(config.SSID,
@@ -554,7 +565,7 @@ public class WifiNetworkSuggestionsManager {
             // Only deserialize the suggestions that are from the current user or device owner.
             // This is to avoid deserializing suggestions from a removed profile.
             for (Map.Entry<String, PerAppInfo> entry : networkSuggestionsMap.entrySet()) {
-                if (mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(
+                if (mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(
                         entry.getValue().uid)) {
                     mActiveNetworkSuggestionsPerApp.put(entry.getKey(), entry.getValue());
                 } else {
@@ -828,8 +839,12 @@ public class WifiNetworkSuggestionsManager {
     }
 
     private void removeNetworkFromScoreCard(WifiConfiguration wifiConfiguration) {
+        if (wifiConfiguration == null) {
+            return;
+        }
         WifiConfiguration existing =
-                mWifiConfigManager.getConfiguredNetwork(wifiConfiguration.getProfileKey());
+                mWifiConfigManager.getConfiguredNetwork(
+                        wifiConfiguration.getSsidAndSecurityTypeString());
         // If there is a saved network, do not remove from the score card.
         if (existing != null && !existing.fromWifiNetworkSuggestion) {
             return;
@@ -926,7 +941,7 @@ public class WifiNetworkSuggestionsManager {
     public @WifiManager.NetworkSuggestionsStatusCode int add(
             List<WifiNetworkSuggestion> networkSuggestions, int uid, String packageName,
             @Nullable String featureId) {
-        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(uid)) {
+        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
             Log.e(TAG, "UID " + uid + " not visible to the current user");
             return WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_INTERNAL;
         }
@@ -1168,16 +1183,24 @@ public class WifiNetworkSuggestionsManager {
                 }
                 if (config.isEnterprise()) {
                     final WifiEnterpriseConfig enterpriseConfig = config.enterpriseConfig;
-                    if (enterpriseConfig.isEapMethodServerCertUsed()
-                            && !enterpriseConfig.isMandatoryParameterSetForServerCertValidation()) {
-                        Log.e(TAG, "Insecure enterprise suggestion is invalid.");
+                    try {
+                        if (enterpriseConfig.isEapMethodServerCertUsed()
+                                && !enterpriseConfig
+                                        .isMandatoryParameterSetForServerCertValidation()) {
+                            Log.e(TAG, "Insecure enterprise suggestion is invalid.");
+                            return false;
+                        }
+                        final String alias = enterpriseConfig.getClientKeyPairAliasInternal();
+                        if (alias != null && !mWifiKeyStore.validateKeyChainAlias(alias, uid)) {
+                            Log.e(TAG, "Invalid client key pair KeyChain alias: " + alias);
+                            return false;
+                        }
+                    } catch (RuntimeException e) {
+                        Log.e(TAG, "Invalid enterprise configuration in suggestion from app: "
+                                + packageName, e);
                         return false;
                     }
-                    final String alias = enterpriseConfig.getClientKeyPairAliasInternal();
-                    if (alias != null && !mWifiKeyStore.validateKeyChainAlias(alias, uid)) {
-                        Log.e(TAG, "Invalid client key pair KeyChain alias: " + alias);
-                        return false;
-                    }
+                    enterpriseConfig.sanitizeCredentials();
                 }
 
             } else {
@@ -1422,7 +1445,7 @@ public class WifiNetworkSuggestionsManager {
     public @WifiManager.NetworkSuggestionsStatusCode int remove(
             List<WifiNetworkSuggestion> networkSuggestions, int uid, String packageName,
             @WifiManager.ActionAfterRemovingSuggestion int action) {
-        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(uid)) {
+        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
             Log.e(TAG, "UID " + uid + " not visible to the current user");
             return WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_INTERNAL;
         }
@@ -1504,7 +1527,7 @@ public class WifiNetworkSuggestionsManager {
      */
     public @NonNull List<WifiNetworkSuggestion> get(@NonNull String packageName, int uid) {
         List<WifiNetworkSuggestion> networkSuggestionList = new ArrayList<>();
-        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(uid)) {
+        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
             Log.e(TAG, "UID " + uid + " not visible to the current user");
             return networkSuggestionList;
         }
@@ -1756,6 +1779,7 @@ public class WifiNetworkSuggestionsManager {
                         mResources.getString(R.string.wifi_suggestion_action_allow_app))
                 .setNegativeButtonText(
                         mResources.getString(R.string.wifi_suggestion_action_disallow_app))
+                .setPositiveButtonId("wifi_suggestion_dialog_positive_button")
                 .setCallback(callback, new WifiThreadRunner(mHandler))
                 .build()
                 .launchDialog();
@@ -2398,7 +2422,7 @@ public class WifiNetworkSuggestionsManager {
     public boolean registerSuggestionConnectionStatusListener(
             @NonNull ISuggestionConnectionStatusListener listener,
             String packageName, int uid) {
-        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(uid)) {
+        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
             Log.e(TAG, "UID " + uid + " not visible to the current user");
             return false;
         }
@@ -2419,7 +2443,7 @@ public class WifiNetworkSuggestionsManager {
      */
     public void unregisterSuggestionConnectionStatusListener(
             @NonNull ISuggestionConnectionStatusListener listener, String packageName, int uid) {
-        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(uid)) {
+        if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
             Log.e(TAG, "UID " + uid + " not visible to the current user");
             return;
         }

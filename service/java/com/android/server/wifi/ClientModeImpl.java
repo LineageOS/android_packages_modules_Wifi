@@ -16,6 +16,7 @@
 
 package com.android.server.wifi;
 
+import static android.net.NetworkCapabilities.TRANSPORT_WIFI;
 import static android.net.util.KeepalivePacketDataUtil.parseTcpKeepalivePacketData;
 import static android.net.wifi.WifiConfiguration.NetworkSelectionStatus.DISABLED_BY_WIFI_MANAGER;
 import static android.net.wifi.WifiConfiguration.NetworkSelectionStatus.DISABLED_NONE;
@@ -29,7 +30,6 @@ import static android.net.wifi.WifiManager.WIFI_FEATURE_LINK_LAYER_STATS;
 import static android.net.wifi.WifiManager.WIFI_FEATURE_TDLS;
 import static android.net.wifi.WifiManager.WIFI_FEATURE_TRUST_ON_FIRST_USE;
 import static android.net.wifi.WifiManager.WIFI_FEATURE_WPA3_SAE;
-import static android.net.NetworkCapabilities.TRANSPORT_WIFI;
 
 import static com.android.server.wifi.ActiveModeManager.ROLE_CLIENT_LOCAL_ONLY;
 import static com.android.server.wifi.ActiveModeManager.ROLE_CLIENT_PRIMARY;
@@ -95,11 +95,15 @@ import android.net.shared.ProvisioningConfiguration.ScanResultInfo;
 import android.net.vcn.VcnManager;
 import android.net.vcn.VcnNetworkPolicyResult;
 import android.net.wifi.BlockingOption;
+import android.net.wifi.IDeviceWiphyCapabilitiesCallback;
+import android.net.wifi.ISignalPollCallback;
+import android.net.wifi.ITxPacketCountersCallback;
 import android.net.wifi.IWifiConnectedNetworkScorer;
 import android.net.wifi.MloLink;
 import android.net.wifi.ScanResult;
 import android.net.wifi.SecurityParams;
 import android.net.wifi.SupplicantState;
+import android.net.wifi.TxPacketCounters;
 import android.net.wifi.WifiAnnotations.WifiStandard;
 import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiContext;
@@ -109,6 +113,7 @@ import android.net.wifi.WifiManager;
 import android.net.wifi.WifiManager.DeviceMobilityState;
 import android.net.wifi.WifiNetworkAgentSpecifier;
 import android.net.wifi.WifiNetworkSpecifier;
+import android.net.wifi.WifiSignalPollResults;
 import android.net.wifi.WifiSsid;
 import android.net.wifi.flags.Flags;
 import android.net.wifi.hotspot2.IProvisioningCallback;
@@ -124,6 +129,7 @@ import android.os.Message;
 import android.os.Messenger;
 import android.os.PowerManager;
 import android.os.Process;
+import android.os.RemoteException;
 import android.os.UserHandle;
 import android.os.WorkSource;
 import android.provider.Settings;
@@ -170,7 +176,6 @@ import com.android.server.wifi.proto.WifiStatsLog;
 import com.android.server.wifi.proto.nano.WifiMetricsProto;
 import com.android.server.wifi.proto.nano.WifiMetricsProto.StaEvent;
 import com.android.server.wifi.proto.nano.WifiMetricsProto.WifiIsUnusableEvent;
-import com.android.server.wifi.proto.nano.WifiMetricsProto.WifiUsabilityStats;
 import com.android.server.wifi.proto.nano.WifiMetricsProto.WifiUsabilityStatsEntry;
 import com.android.server.wifi.util.ActionListenerWrapper;
 import com.android.server.wifi.util.InformationElementUtil;
@@ -629,6 +634,8 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
      * Delayed MAC randomization to avoid aborting initial scan.
      */
     static final int CMD_DELAYED_MAC_RANDOMIZATION                      = BASE + 303;
+    static final int CMD_QUERY_SIGNAL_POLL                              = BASE + 304;
+    static final int CMD_QUERY_TX_PACKET_COUNTERS                       = BASE + 305;
 
     /* Tracks if suspend optimizations need to be disabled by DHCP,
      * screen or due to high perf mode.
@@ -736,7 +743,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
 
     @VisibleForTesting
     ConnectivityDiagnosticsCallback mConnectivityDiagnosticsCallback;
-    private class WifiConnectivityDiagnosticsCallback
+    class WifiConnectivityDiagnosticsCallback
         extends ConnectivityDiagnosticsCallback {
             @Override
             public void onConnectivityReportAvailable(
@@ -758,6 +765,26 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                         + "hasConnectivity=" + hasConnectivity);
             }
         }
+
+    @VisibleForTesting
+    public enum SetMacAddressStatus {
+        SUCCESS,
+
+        // MAC address is already set to the requested value.
+        MAC_ADDRESS_ALREADY_SET,
+
+        // The provided WifiConfiguration is invalid.
+        INVALID_WIFI_CONFIGURATION,
+
+        // The provided MAC address is invalid.
+        INVALID_MAC_ADDRESS,
+
+        // Failed to get the factory MAC address.
+        FAILED_TO_GET_FACTORY_MAC_ADDRESS,
+
+        // Failed to set the MAC address in the wifi native layer.
+        FAILED_TO_SET_MAC_ADDRESS;
+    }
 
     /** Note that this constructor will also start() the StateMachine. */
     public ClientModeImpl(
@@ -1294,15 +1321,18 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
 
     /**
      * Listener for config manager network config related events.
-     * TODO (b/117601161) : Move some of the existing handling in WifiConnectivityManager's listener
-     * for the same events.
      */
     private class OnNetworkUpdateListener implements
             WifiConfigManager.OnNetworkUpdateListener {
         @Override
         public void onNetworkRemoved(WifiConfiguration config) {
             // The current connected or connecting network has been removed, trigger a disconnect.
-            if (config.networkId == mTargetNetworkId || config.networkId == mLastNetworkId) {
+            // When there is a new connection in progress (mTargetNetworkId != -1), deleting the
+            // old network profile is normal cleanup and should NOT trigger a disconnect that
+            // would kill the OWN scan of the new connection.
+            if (config.networkId == mTargetNetworkId
+                    || (config.networkId == mLastNetworkId
+                        && !isNewConnectionInProgress(config.SSID))) {
                 // Disconnect and let autojoin reselect a new network
                 mFrameworkDisconnectReasonOverride = WifiStatsLog.WIFI_DISCONNECT_REPORTED__FAILURE_CODE__DISCONNECT_NETWORK_REMOVED;
                 sendMessageAtFrontOfQueue(CMD_DISCONNECT, StaEvent.DISCONNECT_NETWORK_REMOVED);
@@ -1600,8 +1630,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                             // Not used.
                         }
                     }, mWifiThreadRunner).launchDialog();
-        } else if (com.android.wifi.flags.Flags.localOnlyDisconnectReason()
-                && isPrimary()
+        } else if (isPrimary()
                 && mIsUserSelected
                 && connectedConfig != null
                 && mNetworkFactory.isConnectedToConfig(connectedConfig)
@@ -1639,17 +1668,14 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                 // If app is not getting notified of the user explicit disconnect,
                 // temporarily block re-connection to the local-only network to avoid app
                 // automatically connecting back to it.
-                if (!com.android.wifi.flags.Flags.localOnlyDisconnectReason()
-                        || !mNetworkFactory.connectedNetworkHasDisconnectListenerRegistered()) {
+                if (!mNetworkFactory.connectedNetworkHasDisconnectListenerRegistered()) {
                     mWifiConfigManager.userTemporarilyDisabledNetwork(connectedConfig.SSID,
                             Process.WIFI_UID);
                 }
             }
-            if (com.android.wifi.flags.Flags.localOnlyDisconnectReason()) {
-                mNetworkFactory.onDisconnectionExpected(
-                        WifiManager.STATUS_LOCAL_ONLY_DISCONNECTION_NEW_CONNECTION,
-                        mIsUserSelected);
-            }
+            mNetworkFactory.onDisconnectionExpected(
+                    WifiManager.STATUS_LOCAL_ONLY_DISCONNECTION_NEW_CONNECTION,
+                    mIsUserSelected);
         }
         if (mIsUserSelected && ATTRIBUTION_TAG_DISALLOW_CONNECT_CHOICE.equals(attributionTag)) {
             mIsUserSelected = false;
@@ -1978,6 +2004,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
     public void stop() {
         mInsecureEapNetworkHandler.cleanup();
         mSupplicantStateTracker.stop();
+        unregisterConnectivityDiagnosticsCallbackIfNeeded();
         mWifiScoreCard.noteWifiDisabled(mWifiInfo);
         // capture StateMachine LogRecs since we will lose them after we call quitNow()
         // This is used for debugging.
@@ -2111,50 +2138,104 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
      * @param uid calling app uid
      */
     public void disconnect(int uid) {
-        if (com.android.wifi.flags.Flags.localOnlyDisconnectReason()) {
-            boolean isUserTriggered = mWifiPermissionsUtil.checkNetworkSettingsPermission(uid)
-                    || mWifiPermissionsUtil.checkNetworkSetupWizardPermission(uid);
-            WifiConfiguration config = getConnectedWifiConfigurationInternal();
-            boolean isConnectedToLocalOnlyNetwork = mNetworkFactory.isConnectedToConfig(config);
-            boolean connectedNetworkHasDisconnectListenerRegistered =
-                    mNetworkFactory.connectedNetworkHasDisconnectListenerRegistered();
-            logi("disconnect isUserTriggered=" + isUserTriggered
-                    + ", isConnectedToLocalOnlyNetwork=" + isConnectedToLocalOnlyNetwork
-                    + ", connectedNetworkHasDisconnectListenerRegistered="
-                    + connectedNetworkHasDisconnectListenerRegistered);
-            if (isUserTriggered && config != null && isConnectedToLocalOnlyNetwork
-                    && connectedNetworkHasDisconnectListenerRegistered) {
-                mWifiConfigManager.userEnabledNetwork(config.networkId);
-                Runnable onUserApprovedAction = () -> {
-                    if (mNetworkFactory.isConnectedToConfig(config)) {
-                        mNetworkFactory.onDisconnectionExpected(
-                                WifiManager.STATUS_LOCAL_ONLY_DISCONNECTION_DISCONNECT_API,
-                                true);
-                    }
-                    disconnect();
-                };
-                String appName = mNetworkFactory.getConnectedAppName();
-                if (appName.isEmpty()) {
-                    appName = "Unknown App";
+        boolean isUserTriggered = mWifiPermissionsUtil.checkNetworkSettingsPermission(uid)
+                || mWifiPermissionsUtil.checkNetworkSetupWizardPermission(uid);
+        WifiConfiguration config = getConnectedWifiConfigurationInternal();
+        boolean isConnectedToLocalOnlyNetwork = mNetworkFactory.isConnectedToConfig(config);
+        boolean connectedNetworkHasDisconnectListenerRegistered =
+                mNetworkFactory.connectedNetworkHasDisconnectListenerRegistered();
+        logi("disconnect isUserTriggered=" + isUserTriggered
+                + ", isConnectedToLocalOnlyNetwork=" + isConnectedToLocalOnlyNetwork
+                + ", connectedNetworkHasDisconnectListenerRegistered="
+                + connectedNetworkHasDisconnectListenerRegistered);
+        if (isUserTriggered && config != null && isConnectedToLocalOnlyNetwork
+                && connectedNetworkHasDisconnectListenerRegistered) {
+            mWifiConfigManager.userEnabledNetwork(config.networkId);
+            Runnable onUserApprovedAction = () -> {
+                if (mNetworkFactory.isConnectedToConfig(config)) {
+                    mNetworkFactory.onDisconnectionExpected(
+                            WifiManager.STATUS_LOCAL_ONLY_DISCONNECTION_DISCONNECT_API,
+                            true);
                 }
-                String title = mContext.getString(R.string.wifi_disconnect_dialog_title, appName);
-                String message = mContext.getString(
-                        R.string.wifi_disconnect_dialog_message, appName);
-                String positiveButton = mContext.getString(
-                        R.string.wifi_disconnect_dialog_positive_button);
-                String negativeButton = mContext.getString(
-                        R.string.wifi_disconnect_dialog_negative_button);
-                launchLocalOnlyDisconnectExpectedDialog(title, message, positiveButton,
-                        negativeButton, onUserApprovedAction);
-                return;
+                disconnect();
+            };
+            String appName = mNetworkFactory.getConnectedAppName();
+            if (appName.isEmpty()) {
+                appName = "Unknown App";
             }
-            if (isConnectedToLocalOnlyNetwork) {
-                mNetworkFactory.onDisconnectionExpected(
-                        WifiManager.STATUS_LOCAL_ONLY_DISCONNECTION_DISCONNECT_API,
-                        isUserTriggered);
-            }
+            String title = mContext.getString(R.string.wifi_disconnect_dialog_title, appName);
+            String message = mContext.getString(
+                    R.string.wifi_disconnect_dialog_message, appName);
+            String positiveButton = mContext.getString(
+                    R.string.wifi_disconnect_dialog_positive_button);
+            String negativeButton = mContext.getString(
+                    R.string.wifi_disconnect_dialog_negative_button);
+            launchLocalOnlyDisconnectExpectedDialog(title, message, positiveButton,
+                    negativeButton, onUserApprovedAction);
+            return;
+        }
+        if (isConnectedToLocalOnlyNetwork) {
+            mNetworkFactory.onDisconnectionExpected(
+                    WifiManager.STATUS_LOCAL_ONLY_DISCONNECTION_DISCONNECT_API,
+                    isUserTriggered);
         }
         disconnect();
+    }
+
+    @Override
+    public void querySignalPoll(@NonNull ISignalPollCallback callback) {
+        sendMessage(CMD_QUERY_SIGNAL_POLL, callback);
+    }
+
+    @Override
+    public void queryTxPacketCounters(@NonNull ITxPacketCountersCallback callback) {
+        sendMessage(CMD_QUERY_TX_PACKET_COUNTERS, callback);
+    }
+
+    private static final int[] ALL_CHANNEL_WIDTHS = {
+        ScanResult.CHANNEL_WIDTH_20MHZ,
+        ScanResult.CHANNEL_WIDTH_40MHZ,
+        ScanResult.CHANNEL_WIDTH_80MHZ,
+        ScanResult.CHANNEL_WIDTH_160MHZ,
+        ScanResult.CHANNEL_WIDTH_80MHZ_PLUS_MHZ,
+        ScanResult.CHANNEL_WIDTH_320MHZ
+    };
+
+    @Override
+    public void queryDeviceWiphyCapabilities(@NonNull IDeviceWiphyCapabilitiesCallback callback) {
+        com.android.server.wifi.nl80211.DeviceWiphyCapabilities internalCapabilities =
+                getDeviceWiphyCapabilities();
+        if (internalCapabilities != null) {
+            int[] supportedChannelWidths = new int[ALL_CHANNEL_WIDTHS.length];
+            int count = 0;
+            for (int width : ALL_CHANNEL_WIDTHS) {
+                if (internalCapabilities.isChannelWidthSupported(width)) {
+                    supportedChannelWidths[count++] = width;
+                }
+            }
+            supportedChannelWidths = Arrays.copyOf(supportedChannelWidths, count);
+
+            android.net.wifi.DeviceWiphyCapabilities wiphyCapabilities =
+                    new android.net.wifi.DeviceWiphyCapabilities.Builder()
+                            .setSupportedChannelWidths(supportedChannelWidths)
+                            .setMaxNumberAkms(internalCapabilities.getMaxNumberAkms())
+                            .setMaxNumberRxSpatialStreams(
+                                    internalCapabilities.getMaxNumberRxSpatialStreams())
+                            .setMaxNumberTxSpatialStreams(
+                                    internalCapabilities.getMaxNumberTxSpatialStreams())
+                            .build();
+            try {
+                callback.onResult(wiphyCapabilities);
+            } catch (RemoteException e) {
+                loge("Failed to call queryDeviceWiphyCapabilities callback: " + e);
+            }
+        } else {
+            try {
+                callback.onFailure(WifiManager.CALLBACK_ERROR_UNKNOWN);
+            } catch (RemoteException e) {
+                loge("Failed to call queryDeviceWiphyCapabilities callback: " + e);
+            }
+        }
     }
 
     /**
@@ -2883,15 +2964,15 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
     private void updateMloLinkFromPollResults(MloLink link, WifiSignalPollResults pollResults) {
         if (link == null) return;
         int linkId = link.getLinkId();
-        int rssi = RssiUtil.calculateAdjustedRssi(pollResults.getRssi(linkId));
+        int rssi = RssiUtil.calculateAdjustedRssi(pollResults.getRssiDbm(linkId));
         if (rssi > WifiInfo.INVALID_RSSI) {
             link.setRssi(rssi);
         }
-        link.setTxLinkSpeedMbps(pollResults.getTxLinkSpeed(linkId));
-        link.setRxLinkSpeedMbps(pollResults.getRxLinkSpeed(linkId));
+        link.setTxLinkSpeedMbps(pollResults.getTxLinkSpeedMbps(linkId));
+        link.setRxLinkSpeedMbps(pollResults.getRxLinkSpeedMbps(linkId));
         link.setChannel(ScanResult.convertFrequencyMhzToChannelIfSupported(
-                pollResults.getFrequency(linkId)));
-        link.setBand(ScanResult.toBand(pollResults.getFrequency(linkId)));
+                pollResults.getFrequencyMhz(linkId)));
+        link.setBand(ScanResult.toBand(pollResults.getFrequencyMhz(linkId)));
         if (mVerboseLoggingEnabled) {
             logd("updateMloLinkFromPollResults: linkId=" + linkId + " rssi=" + link.getRssi()
                     + " channel=" + link.getChannel()
@@ -2929,10 +3010,10 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             return stats;
         }
 
-        int newRssi = RssiUtil.calculateAdjustedRssi(pollResults.getRssi());
-        int newTxLinkSpeed = pollResults.getTxLinkSpeed();
-        int newFrequency = pollResults.getFrequency();
-        int newRxLinkSpeed = pollResults.getRxLinkSpeed();
+        int newRssi = RssiUtil.calculateAdjustedRssi(pollResults.getRssiDbm());
+        int newTxLinkSpeed = pollResults.getTxLinkSpeedMbps();
+        int newFrequency = pollResults.getFrequencyMhz();
+        int newRxLinkSpeed = pollResults.getRxLinkSpeedMbps();
         boolean updateNetworkCapabilities = false;
         float previousTxSpeed = mWifiInfo.getTxLinkSpeedMbps();
         float previousRxSpeed = mWifiInfo.getRxLinkSpeedMbps();
@@ -3074,6 +3155,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                     + " old: " + mLinkProperties + " new: " + newLp);
         }
         // We own this instance of LinkProperties because IpClient passes us a copy.
+        LinkProperties oldLp = mLinkProperties;
         mLinkProperties = newLp;
 
         if (mNetworkAgent != null) {
@@ -3083,7 +3165,14 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
         if (mNetworkAgentState == DetailedState.CONNECTED) {
             // If anything has changed and we're already connected, send out a notification.
             // TODO: Update all callers to use NetworkCallbacks and delete this.
-            sendLinkConfigurationChangedBroadcast();
+            // IpClient will notify LinkProperties changes more frequently once address lifetime
+            // changes are handled. We don't want to send a broadcast if only the lifetime changed.
+            // Currently LinkProperties#equals ignores lifetime comparisons.
+            // Note: If LinkProperties#equals is updated in the future to compare lifetime,
+            // this check must be updated to use a method that excludes lifetime comparison.
+            if (!Objects.equals(oldLp, newLp)) {
+                sendLinkConfigurationChangedBroadcast();
+            }
         }
         if (mVerboseLoggingEnabled) {
             StringBuilder sb = new StringBuilder();
@@ -3311,6 +3400,16 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
     private List<ScanResult.InformationElement> findMatchingInfoElements(@Nullable String bssid) {
         if (bssid == null) return null;
         ScanResult matchingScanResult = mScanRequestProxy.getScanResult(bssid);
+        if (matchingScanResult == null) {
+            int networkId = mWifiInfo.getNetworkId();
+            if (networkId != WifiConfiguration.INVALID_NETWORK_ID) {
+                ScanDetailCache scanDetailCache = mWifiConfigManager.getScanDetailCacheForNetwork(
+                        networkId);
+                if (scanDetailCache != null) {
+                    matchingScanResult = scanDetailCache.getScanResult(bssid);
+                }
+            }
+        }
         if (matchingScanResult == null || matchingScanResult.informationElements == null) {
             return null;
         }
@@ -3416,7 +3515,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             if (state == SupplicantState.ASSOCIATED) {
                 WifiSignalPollResults pollResults = mWifiNative.signalPoll(mInterfaceName);
                 if (pollResults != null) {
-                    int newRssi = RssiUtil.calculateAdjustedRssi(pollResults.getRssi());
+                    int newRssi = RssiUtil.calculateAdjustedRssi(pollResults.getRssiDbm());
                     if (newRssi > WifiInfo.INVALID_RSSI) {
                         int oldRssi = mWifiInfo.getRssi();
                         mWifiInfo.setRssi(newRssi);
@@ -3444,7 +3543,11 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
 
                 updateWifiInfoLinkParamsAfterAssociation();
             }
-            mWifiInfo.setInformationElements(findMatchingInfoElements(stateChangeResult.bssid));
+            List<ScanResult.InformationElement> informationElements =
+                    findMatchingInfoElements(stateChangeResult.bssid);
+            if (informationElements != null) {
+                mWifiInfo.setInformationElements(informationElements);
+            }
         } else {
             // Reset parameters according to WifiInfo.reset()
             mWifiBlocklistMonitor.removeAffiliatedBssids(mWifiInfo.getBSSID());
@@ -3624,10 +3727,10 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                 link.setState(info.links[i].isAnyTidMapped() ? MloLink.MLO_LINK_STATE_ACTIVE
                         : MloLink.MLO_LINK_STATE_IDLE);
                 link.setMaxSupportedRxLinkSpeedMbps(
-                        mThroughputPredictor.predicMaxRxThroughputForMloLink(
+                        mThroughputPredictor.predictMaxRxThroughputForMloLink(
                                 capabilities, info.links[i]));
                 link.setMaxSupportedTxLinkSpeedMbps(
-                        mThroughputPredictor.predicMaxTxThroughputForMloLink(
+                        mThroughputPredictor.predictMaxTxThroughputForMloLink(
                                 capabilities, info.links[i]));
                 affiliatedMloLinks.add(link);
             }
@@ -3640,13 +3743,105 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                         info.links[i].isAnyTidMapped() ? MloLink.MLO_LINK_STATE_ACTIVE
                                 : MloLink.MLO_LINK_STATE_IDLE);
                 mWifiInfo.updateMaxSupportedMloTxLinkSpeedMbps(info.links[i].getLinkId(),
-                        mThroughputPredictor.predicMaxTxThroughputForMloLink(
+                        mThroughputPredictor.predictMaxTxThroughputForMloLink(
                                 capabilities, info.links[i]));
                 mWifiInfo.updateMaxSupportedMloRxLinkSpeedMbps(info.links[i].getLinkId(),
-                        mThroughputPredictor.predicMaxRxThroughputForMloLink(
+                        mThroughputPredictor.predictMaxRxThroughputForMloLink(
                                 capabilities, info.links[i]));
             }
         }
+    }
+
+    /**
+     * Checks if the device is Multi-Link Multi-Radio (MLMR) capable.
+     *
+     * @return true if MLMR capable, false otherwise.
+     */
+    boolean isMlmrCapable() {
+
+        boolean isMlmr = false;
+        int maxMloAssocLinks = mWifiNative.getMaxMloAssociationLinkCount(mInterfaceName);
+        int maxMloStrLinks = mWifiNative.getMaxMloStrLinkCount(mInterfaceName);
+        if (maxMloAssocLinks > 1 && maxMloAssocLinks == maxMloStrLinks) {
+            isMlmr = true; // Supports MLMR
+        }
+        if (mVerboseLoggingEnabled) {
+            Log.d(TAG, "updateWifiInfoLinkParamsAfterAssociation: isMlmr=" + isMlmr
+                    + " maxMloAssocLinks=" + maxMloAssocLinks + " maxMloStrLinks="
+                    + maxMloStrLinks);
+        }
+        return isMlmr;
+    }
+
+    /**
+     * Updates the aggregated link speed based on the Multi-Link Operation (MLO) capabilities.
+     * Calculates either the sum of speeds for MLMR capable devices or the maximum speed for
+     * MLSR/EMLSR devices.
+     */
+    private void updateAggregatedLinkSpeed() {
+        int aggregatedTxLinkSpeedMbps = WifiInfo.LINK_SPEED_UNKNOWN;
+        int aggregatedRxLinkSpeedMbps = WifiInfo.LINK_SPEED_UNKNOWN;
+
+        List<MloLink> activeLinks = new ArrayList<>();
+        for (MloLink link : mWifiInfo.getAffiliatedMloLinks()) {
+            if (link.getState() == MloLink.MLO_LINK_STATE_ACTIVE) {
+                activeLinks.add(link);
+            }
+        }
+
+        if (activeLinks.isEmpty()) {
+            if (mVerboseLoggingEnabled) {
+                Log.d(TAG, "updateAggregatedLinkSpeed: No active MLO links");
+            }
+            mWifiInfo.setMaxSupportedTxLinkSpeedMbps(WifiInfo.LINK_SPEED_UNKNOWN);
+            mWifiInfo.setMaxSupportedRxLinkSpeedMbps(WifiInfo.LINK_SPEED_UNKNOWN);
+            return;
+        }
+
+        boolean mlmrCapable = isMlmrCapable();
+        if (mVerboseLoggingEnabled) {
+            Log.d(TAG, "updateAggregatedLinkSpeed: " + (mlmrCapable ? "MLMR" : "MLSR/EMLSR")
+                    + " activeLinks=" + activeLinks.size());
+        }
+
+        for (MloLink link : activeLinks) {
+            int linkRxSpeed = link.getMaxSupportedRxLinkSpeedMbps();
+            int linkTxSpeed = link.getMaxSupportedTxLinkSpeedMbps();
+
+            if (mVerboseLoggingEnabled) {
+                Log.d(TAG, "Link " + link.getLinkId() + " RxSpeed=" + linkRxSpeed + " TxSpeed="
+                        + linkTxSpeed);
+            }
+
+            if (mlmrCapable) { // SUM speeds for MLMR
+                if (linkRxSpeed != WifiInfo.LINK_SPEED_UNKNOWN) {
+                    aggregatedRxLinkSpeedMbps =
+                            (aggregatedRxLinkSpeedMbps == WifiInfo.LINK_SPEED_UNKNOWN) ? linkRxSpeed
+                                    : aggregatedRxLinkSpeedMbps + linkRxSpeed;
+                }
+                if (linkTxSpeed != WifiInfo.LINK_SPEED_UNKNOWN) {
+                    aggregatedTxLinkSpeedMbps =
+                            (aggregatedTxLinkSpeedMbps == WifiInfo.LINK_SPEED_UNKNOWN) ? linkTxSpeed
+                                    : aggregatedTxLinkSpeedMbps + linkTxSpeed;
+                }
+            } else { // MAX speeds for EMLSR or MLSR
+                if (linkRxSpeed != WifiInfo.LINK_SPEED_UNKNOWN) {
+                    aggregatedRxLinkSpeedMbps = Math.max(aggregatedRxLinkSpeedMbps, linkRxSpeed);
+                }
+                if (linkTxSpeed != WifiInfo.LINK_SPEED_UNKNOWN) {
+                    aggregatedTxLinkSpeedMbps = Math.max(aggregatedTxLinkSpeedMbps, linkTxSpeed);
+                }
+            }
+        }
+
+        if (mVerboseLoggingEnabled) {
+            Log.d(TAG,
+                    "updateAggregatedLinkSpeed: Aggregated MLO RxSpeed=" + aggregatedRxLinkSpeedMbps
+                            + " TxSpeed=" + aggregatedTxLinkSpeedMbps);
+        }
+
+        mWifiInfo.setMaxSupportedTxLinkSpeedMbps(aggregatedTxLinkSpeedMbps);
+        mWifiInfo.setMaxSupportedRxLinkSpeedMbps(aggregatedRxLinkSpeedMbps);
     }
 
     private void updateWifiInfoLinkParamsAfterAssociation() {
@@ -3667,16 +3862,20 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
         if (mLastConnectionCapabilities.wifiStandard == ScanResult.WIFI_STANDARD_11BE) {
             updateMloLinkAddrAndStates(mWifiNative.getConnectionMloLinksInfo(mInterfaceName));
             updateBlockListAffiliatedBssids();
+            updateAggregatedLinkSpeed();
         }
+
         if (SdkLevel.isAtLeastV() && mLastConnectionCapabilities.vendorData != null) {
             mWifiInfo.setVendorData(mLastConnectionCapabilities.vendorData);
         }
         if (mVerboseLoggingEnabled) {
             StringBuilder sb = new StringBuilder();
-            logd(sb.append("WifiStandard: ").append(ScanResult.wifiStandardToString(
-                            mLastConnectionCapabilities.wifiStandard))
-                    .append(" maxTxSpeed: ").append(maxTxLinkSpeedMbps)
-                    .append(" maxRxSpeed: ").append(maxRxLinkSpeedMbps)
+            logd(sb.append("WifiStandard: ")
+                    .append(ScanResult.wifiStandardToString(mLastConnectionCapabilities
+                            .wifiStandard)).append(" maxTxLinkSpeedMbps: ")
+                    .append(mWifiInfo.getMaxSupportedTxLinkSpeedMbps())
+                    .append(" maxRxLinkSpeedMbps: ")
+                    .append(mWifiInfo.getMaxSupportedRxLinkSpeedMbps())
                     .toString());
         }
         updateCurrentConnectionInfo();
@@ -3747,16 +3946,9 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             if (!newConnectionInProgress) {
                 enableRoaming(true);
             }
-            // Unregister callback
-            if (com.android.wifi.flags.Flags.feedMoreDataToExternalScorer()
-                    && mConnectivityDiagnosticsManager != null
-                    && mConnectivityDiagnosticsCallback != null) {
-                mConnectivityDiagnosticsManager.unregisterConnectivityDiagnosticsCallback(
-                        mConnectivityDiagnosticsCallback);
-                mConnectivityDiagnosticsCallback = null;
-                Log.d(getTag(), "Unregistered mConnectivityDiagnosticsCallback");
-            }
         }
+
+        unregisterConnectivityDiagnosticsCallbackIfNeeded();
 
         clearTargetBssid("handleNetworkDisconnect");
 
@@ -3771,10 +3963,8 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             stopDhcpSetup();
         }
         if (mNetworkFactory.isConnectedToConfig(getConnectedWifiConfigurationInternal())) {
-            if (com.android.wifi.flags.Flags.localOnlyDisconnectReason()) {
-                mNetworkFactory.onDisconnectionExpected(
-                        WifiManager.STATUS_LOCAL_ONLY_DISCONNECTION_UNKNOWN, false);
-            }
+            mNetworkFactory.onDisconnectionExpected(
+                    WifiManager.STATUS_LOCAL_ONLY_DISCONNECTION_UNKNOWN, false);
             mNetworkFactory.teardownForConnectedNetwork();
         }
         // The current network has already disconnected somehow. Any pending user dialog is now
@@ -3802,6 +3992,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
         mWifiScoreReport.reset();
         mWifiBlocklistMonitor.removeAffiliatedBssids(mWifiInfo.getBSSID());
         mWifiInfo.reset();
+        updateCurrentConnectionInfo();
         /* Reset roaming parameters */
         mIsAutoRoaming = false;
 
@@ -3832,7 +4023,6 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
         if (!newConnectionInProgress) {
             mIsUserSelected = false;
         }
-        updateCurrentConnectionInfo();
     }
 
     void handlePreDhcpSetup() {
@@ -4018,7 +4208,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
         mWifiDiagnostics.reportConnectionEvent(WifiDiagnostics.CONNECTION_EVENT_STARTED,
                 mClientModeManager);
         if (isPrimary()) {
-            mWrongPasswordNotifier.onNewConnectionAttempt();
+            mWrongPasswordNotifier.reset();
         }
     }
 
@@ -4334,6 +4524,38 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
      * This method is invoked only upon receiving reachability failure post roaming or triggered
      * from Wi-Fi RSSI polling or organic kernel probe.
      */
+    private void retriggerL3Provisioning(WifiConfiguration config) {
+        final NetworkAgentConfig naConfig = getNetworkAgentConfigInternal(config);
+        final NetworkCapabilities nc = getCapabilities(
+                getConnectedWifiConfigurationInternal(), getConnectedBssidInternal());
+
+        mWifiInfo.setInetAddress(null);
+        if (mNetworkAgent != null) {
+            if (SdkLevel.isAtLeastT()) {
+                mNetworkAgent.unregisterAfterReplacement(NETWORK_AGENT_TEARDOWN_DELAY_MS);
+            } else {
+                mNetworkAgent.unregister();
+            }
+        }
+        mLinkProperties.clear();
+        mNetworkAgent = mWifiInjector.makeWifiNetworkAgent(nc, mLinkProperties, naConfig,
+                mNetworkFactory.getProvider(), new WifiNetworkAgentCallback());
+        mWifiScoreReport.setNetworkAgent(mNetworkAgent);
+        if (SdkLevel.isAtLeastT()) {
+            mQosPolicyRequestHandler.setNetworkAgent(mNetworkAgent);
+        }
+
+        // Shutdown IpClient and cleanup IpClientCallbacks instance before transition to
+        // WaitBeforeL3ProvisioningState, in order to prevent WiFi state machine from
+        // processing the posted message sent from the legacy IpClientCallbacks instance,
+        // see b/286338765.
+        maybeShutdownIpclient();
+        mTargetNetworkId = config.networkId;
+        transitionTo(mWaitBeforeL3ProvisioningState);
+
+        updateCurrentConnectionInfo();
+    }
+
     private void processIpReachabilityFailure(int lossReason) {
         WifiConfiguration config = getConnectedWifiConfigurationInternal();
         if (config == null) {
@@ -4363,34 +4585,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             return;
         }
 
-        final NetworkAgentConfig naConfig = getNetworkAgentConfigInternal(config);
-        final NetworkCapabilities nc = getCapabilities(
-                getConnectedWifiConfigurationInternal(), getConnectedBssidInternal());
-
-        mWifiInfo.setInetAddress(null);
-        if (mNetworkAgent != null) {
-            if (SdkLevel.isAtLeastT()) {
-                mNetworkAgent.unregisterAfterReplacement(NETWORK_AGENT_TEARDOWN_DELAY_MS);
-            } else {
-                mNetworkAgent.unregister();
-            }
-        }
-        mNetworkAgent = mWifiInjector.makeWifiNetworkAgent(nc, mLinkProperties, naConfig,
-                mNetworkFactory.getProvider(), new WifiNetworkAgentCallback());
-        mWifiScoreReport.setNetworkAgent(mNetworkAgent);
-        if (SdkLevel.isAtLeastT()) {
-            mQosPolicyRequestHandler.setNetworkAgent(mNetworkAgent);
-        }
-
-        // Shutdown IpClient and cleanup IpClientCallbacks instance before transition to
-        // WaitBeforeL3ProvisioningState, in order to prevent WiFi state machine from
-        // processing the posted message sent from the legacy IpClientCallbacks instance,
-        // see b/286338765.
-        maybeShutdownIpclient();
-        mTargetNetworkId = config.networkId;
-        transitionTo(mWaitBeforeL3ProvisioningState);
-
-        updateCurrentConnectionInfo();
+        retriggerL3Provisioning(config);
     }
 
     private void processLegacyIpReachabilityLost(int lossReason) {
@@ -4569,11 +4764,13 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
      * MAC address generated for each network.
      * @param config WifiConfiguration with mRandomizedMacAddress to change into. If the address
      * is masked out or not set, it will generate a new random MAC address.
+     * @return Status of the MAC address configuration.
      */
-    private void configureRandomizedMacAddress(WifiConfiguration config) {
+    @VisibleForTesting
+    public SetMacAddressStatus configureRandomizedMacAddress(WifiConfiguration config) {
         if (config == null) {
             Log.e(getTag(), "No config to change MAC address to");
-            return;
+            return SetMacAddressStatus.INVALID_WIFI_CONFIGURATION;
         }
         String currentMacString = mWifiNative.getMacAddress(mInterfaceName);
         MacAddress currentMac = NativeUtil.getMacAddressOrNull(currentMacString);
@@ -4581,8 +4778,10 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                 isSecondaryInternet() && mClientModeManager.isSecondaryInternetDbsAp());
         if (!WifiConfiguration.isValidMacAddressForRandomization(newMac)) {
             Log.wtf(getTag(), "Config generated an invalid MAC address");
+            return SetMacAddressStatus.INVALID_MAC_ADDRESS;
         } else if (Objects.equals(newMac, currentMac)) {
             Log.d(getTag(), "No changes in MAC address");
+            return SetMacAddressStatus.MAC_ADDRESS_ALREADY_SET;
         } else {
             mWifiMetrics.logStaEvent(mInterfaceName, StaEvent.TYPE_MAC_CHANGE, config);
             boolean setMacSuccess =
@@ -4595,27 +4794,36 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                         + "). setMacAddress(" + newMac.toString() + ") from "
                         + currentMacString + " = " + setMacSuccess);
             }
+            return setMacSuccess ? SetMacAddressStatus.SUCCESS
+                    : SetMacAddressStatus.FAILED_TO_SET_MAC_ADDRESS;
         }
     }
 
     /**
      * Sets the current MAC to the factory MAC address.
+     * @return Status of the MAC address configuration.
      */
-    private void setCurrentMacToFactoryMac(WifiConfiguration config) {
+    @VisibleForTesting
+    public SetMacAddressStatus setCurrentMacToFactoryMac(WifiConfiguration config) {
         MacAddress factoryMac = retrieveFactoryMacAddressAndStoreIfNecessary();
         if (factoryMac == null) {
             Log.e(getTag(), "Fail to set factory MAC address. Factory MAC is null.");
-            return;
+            return SetMacAddressStatus.FAILED_TO_GET_FACTORY_MAC_ADDRESS;
         }
+
         String currentMacStr = mWifiNative.getMacAddress(mInterfaceName);
-        if (!TextUtils.equals(currentMacStr, factoryMac.toString())) {
-            if (mWifiNative.setStaMacAddress(mInterfaceName, factoryMac)) {
-                mWifiNative.removeNetworkCachedDataIfNeeded(config.networkId, factoryMac);
-                mWifiMetrics.logStaEvent(mInterfaceName, StaEvent.TYPE_MAC_CHANGE, config);
-            } else {
-                Log.e(getTag(), "Failed to set MAC address to " + "'"
-                        + factoryMac.toString() + "'");
-            }
+        if (TextUtils.equals(currentMacStr, factoryMac.toString())) {
+            Log.d(getTag(), "No changes in MAC address");
+            return SetMacAddressStatus.MAC_ADDRESS_ALREADY_SET;
+        }
+
+        if (mWifiNative.setStaMacAddress(mInterfaceName, factoryMac)) {
+            mWifiNative.removeNetworkCachedDataIfNeeded(config.networkId, factoryMac);
+            mWifiMetrics.logStaEvent(mInterfaceName, StaEvent.TYPE_MAC_CHANGE, config);
+            return SetMacAddressStatus.SUCCESS;
+        } else {
+            Log.e(getTag(), "Failed to set MAC address to " + "'" + factoryMac.toString() + "'");
+            return SetMacAddressStatus.FAILED_TO_SET_MAC_ADDRESS;
         }
     }
 
@@ -4845,6 +5053,14 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                         + (enableRoaming ? "enabled" : "disabled"));
             }
         }
+        if (config != null
+                && config.enterpriseConfig != null
+                && config.enterpriseConfig.isAuthenticationSimBased()) {
+            int resolvedSubId = mWifiCarrierInfoManager.getBestMatchSubscriptionId(config);
+            if (resolvedSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                config.subscriptionId = resolvedSubId;
+            }
+        }
         if ((config != null) && mWifiNative.connectToNetwork(mInterfaceName, config)) {
             // Update the internal config once the connection request is accepted.
             mWifiConfigManager.setNetworkLastUsedSecurityParams(config.networkId,
@@ -4903,6 +5119,24 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
     private boolean isFromCurrentIpClientCallbacks(Message msg) {
         if (mIpClientCallbacks == null || msg == null) return false;
         return mIpClientCallbacks.getCallbackIndex() == msg.arg1;
+    }
+
+    private void handleTofuRejection(boolean disconnectRequired) {
+        // TOFU connections are not established until the user approves the certificate.
+        // If TOFU is not supported and the network is already connected, this will
+        // disconnect the network.
+        if (disconnectRequired) {
+            mFrameworkDisconnectReasonOverride = WifiStatsLog
+                    .WIFI_DISCONNECT_REPORTED__FAILURE_CODE__DISCONNECT_NETWORK_UNTRUSTED;
+            sendMessageAtFrontOfQueue(CMD_DISCONNECT,
+                    StaEvent.DISCONNECT_NETWORK_UNTRUSTED);
+        }
+        ClientRole role = mClientModeManager.getRole();
+        if (role == ROLE_CLIENT_SECONDARY_LONG_LIVED
+                || role == ROLE_CLIENT_SECONDARY_TRANSIENT) {
+            log("TOFU rejected/failed on secondary STA, stopping ClientModeManager");
+            mClientModeManager.stop();
+        }
     }
 
     /********************************************************
@@ -5048,6 +5282,26 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                     mWifiConnectivityManager.forceConnectivityScan(workSource);
                     break;
                 }
+                case CMD_QUERY_SIGNAL_POLL: {
+                    ISignalPollCallback callback = (ISignalPollCallback) message.obj;
+                    try {
+                        callback.onFailure(
+                                WifiManager.CALLBACK_ERROR_NOT_CONNECTED);
+                    } catch (RemoteException e) {
+                        loge("Failed to call querySignalPoll callback: " + e);
+                    }
+                    break;
+                }
+                case CMD_QUERY_TX_PACKET_COUNTERS: {
+                    ITxPacketCountersCallback callback = (ITxPacketCountersCallback) message.obj;
+                    try {
+                        callback.onFailure(
+                                WifiManager.CALLBACK_ERROR_NOT_CONNECTED);
+                    } catch (RemoteException e) {
+                        loge("Failed to call queryTxPacketCounters callback: " + e);
+                    }
+                    break;
+                }
                 case CMD_REASSOCIATE: {
                     if (mIpClient != null) {
                         logd("IpClient is not ready, REASSOCIATE dropped");
@@ -5066,11 +5320,6 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                     int netId = message.arg1;
                     int uid = message.arg2;
                     String bssid = (String) message.obj;
-                    mSentHLPs = false;
-                    // Stop lingering (if it was lingering before) if we start a new connection.
-                    // This means that the ClientModeManager was reused for another purpose, so it
-                    // should no longer be in lingering mode.
-                    mClientModeManager.setShouldReduceNetworkScore(false);
 
                     if (!hasConnectionRequests()) {
                         if (mNetworkAgent == null) {
@@ -5093,6 +5342,26 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                         loge("CMD_START_CONNECT and no config, bail out...");
                         break;
                     }
+
+                    SetMacAddressStatus setMacStatus =
+                            setMacAddressBasedOnWifiConfigurationStatus(config);
+                    if (setMacStatus != SetMacAddressStatus.SUCCESS
+                            && setMacStatus != SetMacAddressStatus.MAC_ADDRESS_ALREADY_SET) {
+                        if (com.android.wifi.flags.Flags.dropConnectionWhenMacConfigurationFails()
+                                && mContext.getResources().getBoolean(
+                                    R.bool.config_wifiDropConnectionWhenMacConfigurationFails)) {
+                            loge("Failed to set MAC address based on Wifi configuration. "
+                                    + "CMD_START_CONNECT dropped.");
+                            break;
+                        }
+                    }
+
+                    mSentHLPs = false;
+                    // Stop lingering (if it was lingering before) if we start a new connection.
+                    // This means that the ClientModeManager was reused for another purpose, so it
+                    // should no longer be in lingering mode.
+                    mClientModeManager.setShouldReduceNetworkScore(false);
+
                     mCurrentConnectionDetectedCaptivePortal = false;
                     mCurrentConnectionReportedCertificateExpired = false;
                     mTargetNetworkId = netId;
@@ -5169,7 +5438,8 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                     NetworkUpdateResult result = cnm.result;
                     int netId = result.getNetworkId();
                     connectToUserSelectNetwork(
-                            netId, message.sendingUid, result.hasCredentialChanged(),
+                            netId, message.sendingUid,
+                            result.hasCredentialChanged() && !result.isNewNetwork(),
                             cnm.packageName, cnm.attributionTag);
                     mWifiMetrics.logStaEvent(mInterfaceName, StaEvent.TYPE_CONNECT_NETWORK,
                             mWifiConfigManager.getConfiguredNetwork(netId));
@@ -5410,7 +5680,10 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                     logd("User accepted TOFU provided certificate");
                     startConnectToNetwork(message.arg1, Process.WIFI_UID, SUPPLICANT_BSSID_ANY);
                     break;
-                case CMD_REJECT_EAP_INSECURE_CONNECTION:
+                case CMD_REJECT_EAP_INSECURE_CONNECTION: {
+                    handleTofuRejection(false);
+                    break;
+                }
                 case CMD_START_ROAM:
                 case CMD_IP_CONFIGURATION_SUCCESSFUL:
                 case CMD_IP_CONFIGURATION_LOST:
@@ -5606,6 +5879,12 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             builder.removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED);
             logd("NET_CAPABILITY_NOT_RESTRICTED is removed");
         }
+        if (mPreEvaluationActive) {
+            if (mVerboseLoggingEnabled) {
+                logd("Pre-evaluation is active, removing NET_CAPABILITY_NOT_RESTRICTED");
+            }
+            builder.removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED);
+        }
         final NetworkCapabilities networkCapabilities = builder.build();
         if (mVcnManager == null || !currentWifiConfiguration.carrierMerged
                 || !SdkLevel.isAtLeastS()) {
@@ -5629,9 +5908,6 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             if (mVerboseLoggingEnabled) {
                 logd("NET_CAPABILITY_NOT_RESTRICTED is removed");
             }
-            builder.removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED);
-        }
-        if (mPreEvaluationActive) {
             builder.removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED);
         }
         return builder.build();
@@ -5908,22 +6184,15 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
         if (targetSsid == null) {
             return false;
         }
-        // When connecting to another network while already connected, the old network will first
-        // disconnect before the new connection can begin. Thus, the presence of a mLastNetworkId
-        // that's different from the mTargetNetworkId indicates that this network disconnection is
-        // triggered for the previously connected network as opposed to the current ongoing
-        // connection.
-        boolean isConnectingWhileAlreadyConnected =
-                mLastNetworkId != WifiConfiguration.INVALID_NETWORK_ID
-                && mLastNetworkId != mTargetNetworkId;
+        // When already connected, a new connection is in progress if and only if
+        // we are targeting a different network than the currently connected one.
+        if (mLastNetworkId != WifiConfiguration.INVALID_NETWORK_ID) {
+            return mLastNetworkId != mTargetNetworkId;
+        }
 
-        // This second condition is needed to catch cases where 2 simultaneous connections happen
-        // back-to-back. When a new connection start before the previous one finishes, the
-        // previous network will get removed from the supplicant and cause a disconnect message
-        // to be received with the previous network's SSID. Thus, if the disconnecting SSID does not
-        // match the target SSID, it means a new connection is in progress.
-        boolean isConnectingToAnotherNetwork = !disconnectingSsid.equals(targetSsid);
-        return isConnectingWhileAlreadyConnected || isConnectingToAnotherNetwork;
+        // When not previously connected, check if back-to-back connection attempts occurred
+        // where the disconnecting SSID belongs to a superseded connection attempt.
+        return !disconnectingSsid.equals(targetSsid);
     }
 
     private void unwantedNetwork(int reason) {
@@ -5987,12 +6256,19 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             ClientRole role = mClientModeManager.getRole();
             if (role == ROLE_CLIENT_SECONDARY_LONG_LIVED
                     || role == ROLE_CLIENT_SECONDARY_TRANSIENT) {
-                if (mVerboseLoggingEnabled) {
+                if (mInsecureEapNetworkHandler != null
+                        && mInsecureEapNetworkHandler.isWaitingForUserApproval()) {
                     Log.d(getTag(), "Disconnected in ROLE_CLIENT_SECONDARY_*, "
-                            + "stop ClientModeManager=" + mClientModeManager);
+                            + "but TOFU user approval is pending. "
+                            + "Deferring ClientModeManager stop.");
+                } else {
+                    if (mVerboseLoggingEnabled) {
+                        Log.d(getTag(), "Disconnected in ROLE_CLIENT_SECONDARY_*, "
+                                + "stop ClientModeManager=" + mClientModeManager);
+                    }
+                    // stop owner ClientModeManager, which will in turn stop this ClientModeImpl
+                    mClientModeManager.stop();
                 }
-                // stop owner ClientModeManager, which will in turn stop this ClientModeImpl
-                mClientModeManager.stop();
             }
         }
 
@@ -6099,6 +6375,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                         break;
                     }
                     handleNetworkConnectionEventInfo(config, connectionInfo);
+                    mWifiBlocklistMonitor.noteL2ConnectionEstablished(mLastBssid, config.SSID);
                     mWifiInfo.setMacAddress(mWifiNative.getMacAddress(mInterfaceName));
 
                     ScanDetailCache scanDetailCache =
@@ -6353,16 +6630,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                 }
                 case CMD_REJECT_EAP_INSECURE_CONNECTION: {
                     log("Received CMD_REJECT_EAP_INSECURE_CONNECTION event");
-                    boolean disconnectRequired = message.arg2 == 1;
-
-                    // TOFU connections are not established until the user approves the certificate.
-                    // If TOFU is not supported and the network is already connected, this will
-                    // disconnect the network.
-                    if (disconnectRequired) {
-                        mFrameworkDisconnectReasonOverride = WifiStatsLog.WIFI_DISCONNECT_REPORTED__FAILURE_CODE__DISCONNECT_NETWORK_UNTRUSTED;
-                        sendMessageAtFrontOfQueue(CMD_DISCONNECT,
-                                StaEvent.DISCONNECT_NETWORK_UNTRUSTED);
-                    }
+                    handleTofuRejection(message.arg2 == 1);
                     break;
                 }
                 default: {
@@ -6876,8 +7144,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             }
             mWifiMetrics.setWifiState(mInterfaceName, WifiMetricsProto.WifiLog.WIFI_DISCONNECTED);
             mWifiStateTracker.updateState(mInterfaceName, WifiStateTracker.DISCONNECTED);
-            // Inform WifiLockManager
-            mWifiLockManager.updateWifiClientConnected(mClientModeManager, false);
+            mWifiDeviceStateChangeManager.handleStaConnectionStateChanged(false, 0);
             mLastConnectionCapabilities = null;
         }
 
@@ -6900,6 +7167,42 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                 case CMD_PRE_DHCP_ACTION_COMPLETE: {
                     if (mIpClient != null) {
                         mIpClient.completedPreDhcpAction();
+                    }
+                    break;
+                }
+                case CMD_QUERY_SIGNAL_POLL: {
+                    ISignalPollCallback callback = (ISignalPollCallback) message.obj;
+                    WifiSignalPollResults results = mWifiNative.signalPoll(mInterfaceName);
+                    if (results == null) {
+                        try {
+                            callback.onFailure(WifiManager.CALLBACK_ERROR_UNKNOWN);
+                        } catch (RemoteException e) {
+                            loge("Failed to call querySignalPoll callback: " + e);
+                        }
+                        break;
+                    }
+                    try {
+                        callback.onResult(results);
+                    } catch (RemoteException e) {
+                        loge("Failed to call querySignalPoll callback: " + e);
+                    }
+                    break;
+                }
+                case CMD_QUERY_TX_PACKET_COUNTERS: {
+                    ITxPacketCountersCallback callback = (ITxPacketCountersCallback) message.obj;
+                    TxPacketCounters counters = mWifiNative.getTxPacketCounters(mInterfaceName);
+                    if (counters == null) {
+                        try {
+                            callback.onFailure(WifiManager.CALLBACK_ERROR_UNKNOWN);
+                        } catch (RemoteException e) {
+                            loge("Failed to call queryTxPacketCounters callback: " + e);
+                        }
+                        break;
+                    }
+                    try {
+                        callback.onResult(counters);
+                    } catch (RemoteException e) {
+                        loge("Failed to call queryTxPacketCounters callback: " + e);
                     }
                     break;
                 }
@@ -7000,8 +7303,12 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                             (NetworkConnectionEventInfo) message.obj;
                     mLastNetworkId = connectionInfo.networkId;
                     mWifiMetrics.onRoamComplete(mInterfaceName);
-                    handleNetworkConnectionEventInfo(
-                            getConnectedWifiConfigurationInternal(), connectionInfo);
+                    WifiConfiguration roamedConfig = getConnectedWifiConfigurationInternal();
+                    handleNetworkConnectionEventInfo(roamedConfig, connectionInfo);
+                    if (roamedConfig != null) {
+                        mWifiBlocklistMonitor.noteL2ConnectionEstablished(
+                                connectionInfo.bssid, roamedConfig.SSID);
+                    }
                     mWifiInfo.setMacAddress(mWifiNative.getMacAddress(mInterfaceName));
                     updateLayer2Information();
                     updateCurrentConnectionInfo();
@@ -7039,6 +7346,13 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                         if (isNeedUpdate) {
                             updateCurrentConnectionInfo();
                             updateCapabilities();
+                            updateWifiInfoLinkParamsAfterAssociation();
+                            if (isConnected()) {
+                                mWifiDeviceStateChangeManager.handleStaConnectionStateChanged(
+                                        true, newFrequency);
+                            }
+                            mWifiConfigManager.updateConnectedNetworkFrequency(
+                                    mWifiInfo.getNetworkId(), newFrequency);
                         }
                     }
                     break;
@@ -7276,7 +7590,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             // checkDataStallAndThroughputSufficiency() should be called before
             // mWifiScoreReport.calculateAndReportScore() which needs the latest throughput
             int statusDataStall = mWifiDataStall.checkDataStallAndThroughputSufficiency(
-                    mInterfaceName, mLastConnectionCapabilities, mLastLinkLayerStats, stats,
+                    mInterfaceName, mLastConnectionCapabilities, stats,
                     mWifiInfo, txBytes, rxBytes);
             // This function will update stats that are used for WifiUsabilityStatsEntry and
             // logScorerPredictionResult, so it should be called before
@@ -7291,11 +7605,8 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                         mWifiCarrierInfoManager.hasActiveSubInfo(),
                         mWifiCarrierInfoManager.isMobileDataEnabled(),
                         mWifiGlobals.getPollRssiIntervalMillis(),
-                        mWifiScoreReport.getAospScorerPredictionStatusForEvaluation(),
-                        mWifiScoreReport.getExternalScorerPredictionStatusForEvaluation(),
-                        mWifiScoreReport.isExternalScorerActive(),
-                        mWifiScoreReport.getLastInternalScorerType());
-                mWifiScoreReport.clearScorerPredictionStatusForEvaluation();
+                        mWifiScoreReport.getConnectedScoreResultsMap());
+                mWifiScoreReport.clearConnectedScoreResultsMap();
             }
             // Send the update score to network agent.
             WifiUsabilityStatsEntry statsEntry = mWifiMetrics.buildStatsEntry(
@@ -7323,31 +7634,6 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
      */
     private void updateLinkLayerStatsRssiAndScoreReport() {
         sendMessage(CMD_ONESHOT_RSSI_POLL);
-    }
-
-    private int convertToUsabilityStatsTriggerType(int unusableEventTriggerType) {
-        int triggerType;
-        switch (unusableEventTriggerType) {
-            case WifiIsUnusableEvent.TYPE_DATA_STALL_BAD_TX:
-                triggerType = WifiUsabilityStats.TYPE_DATA_STALL_BAD_TX;
-                break;
-            case WifiIsUnusableEvent.TYPE_DATA_STALL_TX_WITHOUT_RX:
-                triggerType = WifiUsabilityStats.TYPE_DATA_STALL_TX_WITHOUT_RX;
-                break;
-            case WifiIsUnusableEvent.TYPE_DATA_STALL_BOTH:
-                triggerType = WifiUsabilityStats.TYPE_DATA_STALL_BOTH;
-                break;
-            case WifiIsUnusableEvent.TYPE_FIRMWARE_ALERT:
-                triggerType = WifiUsabilityStats.TYPE_FIRMWARE_ALERT;
-                break;
-            case WifiIsUnusableEvent.TYPE_IP_REACHABILITY_LOST:
-                triggerType = WifiUsabilityStats.TYPE_IP_REACHABILITY_LOST;
-                break;
-            default:
-                triggerType = WifiUsabilityStats.TYPE_UNKNOWN;
-                Log.e(getTag(), "Unknown WifiIsUnusableEvent: " + unusableEventTriggerType);
-        }
-        return triggerType;
     }
 
     // Before transition to L3ProvisioningState, always shut down the current IpClient
@@ -7511,6 +7797,9 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
      */
     @VisibleForTesting
     public boolean isRecentlySelectedByTheUser(@NonNull WifiConfiguration currentConfig) {
+        if (currentConfig == null) {
+            return false;
+        }
         long currentTimeMillis = mClock.getElapsedSinceBootMillis();
         return mWifiConfigManager.getLastSelectedNetwork() == currentConfig.networkId
                 && currentTimeMillis - mWifiConfigManager.getLastSelectedTimeStamp()
@@ -7750,18 +8039,16 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             mTargetNetworkId = WifiConfiguration.INVALID_NETWORK_ID;
             mWifiLastResortWatchdog.connectedStateTransition(true);
             mWifiStateTracker.updateState(mInterfaceName, WifiStateTracker.CONNECTED);
-            // Inform WifiLockManager
-            mWifiLockManager.updateWifiClientConnected(mClientModeManager, true);
+            mWifiDeviceStateChangeManager.handleStaConnectionStateChanged(
+                    true, mWifiInfo.getFrequency());
             WifiConfiguration config = getConnectedWifiConfigurationInternal();
-            if (mWifiScoreReport.startConnectedNetworkScorer(
+            if (config != null && mWifiScoreReport.startConnectedNetworkScorer(
                     mNetworkAgent.getNetwork().getNetId(), isRecentlySelectedByTheUser(config))) {
-                if (com.android.wifi.flags.Flags.feedMoreDataToExternalScorer()) {
-                    mPreEvaluationActive = true;
-                    updateCapabilities();
+                mPreEvaluationActive = true;
+                updateCapabilities();
                     mNetworkPreEvaluationManager.startPreEvaluation(
                             config.getProfileKey(), mPreEvaluationResultCallback);
-                }
-            };
+            }
             mWifiScoreCard.noteIpConfiguration(mWifiInfo);
             // too many places to record L3 failure with too many failure reasons.
             // So only record success here.
@@ -7785,24 +8072,18 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
 
         @VisibleForTesting
         void registerConnectivityDiagnosticsCallbackIfNeeded() {
-            if (!com.android.wifi.flags.Flags.feedMoreDataToExternalScorer()) {
+            ConnectivityDiagnosticsManager manager = getConnectivityDiagnosticsManager();
+            if (manager == null) {
                 return;
             }
-            if (mConnectivityDiagnosticsManager == null) {
-                mConnectivityDiagnosticsManager =
-                        mContext.getSystemService(ConnectivityDiagnosticsManager.class);
-            }
-            if (mConnectivityDiagnosticsManager == null) {
-                loge("ConnectivityDiagnosticsManager is null");
-                return;
-            }
-            if (mConnectivityDiagnosticsCallback == null) {
-                mConnectivityDiagnosticsCallback = new WifiConnectivityDiagnosticsCallback();
-            } else {
+
+            if (mConnectivityDiagnosticsCallback != null) {
                 logd("mConnectivityDiagnosticsCallback already registered, skip registering again");
                 return;
             }
-            mConnectivityDiagnosticsManager.registerConnectivityDiagnosticsCallback(
+
+            mConnectivityDiagnosticsCallback = new WifiConnectivityDiagnosticsCallback();
+            manager.registerConnectivityDiagnosticsCallback(
                     sNetworkRequestForInternet,
                     new HandlerExecutor(getHandler()),
                     mConnectivityDiagnosticsCallback);
@@ -7958,11 +8239,18 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                 }
                 case CMD_PRE_EVALUATION_PASSED:
                     mPreEvaluationActive = false;
-                    updateCapabilities();
+                    WifiConfiguration preEvalConfig = getConnectedWifiConfigurationInternal();
+                    if (preEvalConfig == null) {
+                        preEvalConfig = getConnectingWifiConfigurationInternal();
+                    }
+                    if (preEvalConfig != null) {
+                        retriggerL3Provisioning(preEvalConfig);
+                    } else {
+                        Log.e(getTag(), "CMD_PRE_EVALUATION_PASSED: but fail to get config");
+                    }
                     break;
                 case CMD_PRE_EVALUATION_FAILED:
                     mPreEvaluationActive = false;
-                    updateCapabilities();
                     mFrameworkDisconnectReasonOverride =
                             WIFI_DISCONNECT_REPORTED__FAILURE_CODE__DISCONNECT_PRE_EVALUATION_FAIL;
                     sendMessage(CMD_DISCONNECT, StaEvent.TYPE_DISCONNECT_PRE_EVALUATION_FAIL);
@@ -8085,7 +8373,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             Log.d(getTag(), "RSSI is stale, performing a one-shot poll before blocklisting.");
             WifiSignalPollResults pollResults = mWifiNative.signalPoll(mInterfaceName);
             if (pollResults != null) {
-                int newRssi = RssiUtil.calculateAdjustedRssi(pollResults.getRssi());
+                int newRssi = RssiUtil.calculateAdjustedRssi(pollResults.getRssiDbm());
                 if (newRssi > mWifiInfo.INVALID_RSSI) {
                     mWifiInfo.setRssi(newRssi);
                 }
@@ -8559,11 +8847,14 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             Log.d(getTag(), "Select candidate security params for " + config.getProfileKey());
         }
 
+        String targetBssid = (config.BSSID != null) ? config.BSSID : mTargetBssid;
+        boolean hasTargetBssid = targetBssid != null && !SUPPLICANT_BSSID_ANY.equals(targetBssid);
         // This comes from wifi picker directly so there is no candidate security params.
         // Run network selection against this SSID.
         List<ScanDetail> scanDetailsList = scanResults.stream()
                 .filter(scanResult -> config.SSID.equals(
-                        ScanResultUtil.createQuotedSsid(scanResult.SSID)))
+                        ScanResultUtil.createQuotedSsid(scanResult.SSID))
+                        && (!hasTargetBssid || targetBssid.equalsIgnoreCase(scanResult.BSSID)))
                 .map(ScanDetail::new)
                 .collect(Collectors.toList());
         List<WifiCandidates.Candidate> candidates = mWifiNetworkSelector
@@ -8600,6 +8891,13 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                 config.networkId,
                 freshConfig == null ? null : freshConfig.getNetworkSelectionStatus().getCandidate(),
                 0, params);
+        // Update local config here
+        if (freshConfig != null) {
+            config.getNetworkSelectionStatus().setCandidate(
+                    freshConfig.getNetworkSelectionStatus().getCandidate());
+            config.getNetworkSelectionStatus().setCandidateScore(0);
+            config.getNetworkSelectionStatus().setSeenInLastQualifiedNetworkSelection(true);
+        }
     }
 
     /**
@@ -8612,11 +8910,16 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
     void updateWifiConfigOnStartConnection(WifiConfiguration config, String bssid) {
         setTargetBssid(config, bssid);
 
+        String targetBssid = (config.BSSID != null) ? config.BSSID : mTargetBssid;
+        boolean hasTargetBssid = targetBssid != null && !SUPPLICANT_BSSID_ANY.equals(targetBssid);
         // Go through the matching scan results and update wifi config.
         ScanResultMatchInfo key1 = ScanResultMatchInfo.fromWifiConfiguration(config);
         List<ScanResult> scanResults = mScanRequestProxy.getScanResults();
         for (ScanResult scanResult : scanResults) {
             if (!config.SSID.equals(ScanResultUtil.createQuotedSsid(scanResult.SSID))) {
+                continue;
+            }
+            if (hasTargetBssid && !targetBssid.equalsIgnoreCase(scanResult.BSSID)) {
                 continue;
             }
             ScanResultMatchInfo key2 = ScanResultMatchInfo.fromScanResult(scanResult);
@@ -8628,23 +8931,6 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
 
         selectCandidateSecurityParamsIfNecessary(config, scanResults);
 
-        if (mWifiGlobals.isConnectedMacRandomizationEnabled()) {
-            boolean isMacRandomizationForceDisabled = isMacRandomizationForceDisabledOnSsid(config);
-            if (config.macRandomizationSetting == WifiConfiguration.RANDOMIZATION_NONE
-                    || isMacRandomizationForceDisabled) {
-                setCurrentMacToFactoryMac(config);
-            } else {
-                configureRandomizedMacAddress(config);
-            }
-            if (isMacRandomizationForceDisabled
-                    && config.macRandomizationSetting != WifiConfiguration.RANDOMIZATION_NONE) {
-                // update WifiConfigManager to disable MAC randomization so Settings show the right
-                // MAC randomization information.
-                config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_NONE;
-                mWifiConfigManager.addOrUpdateNetwork(config, Process.SYSTEM_UID);
-            }
-        }
-
         if (config.enterpriseConfig != null
                 && config.enterpriseConfig.isAuthenticationSimBased()
                 && mWifiCarrierInfoManager.isImsiEncryptionInfoAvailable(
@@ -8655,6 +8941,46 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             // Use anonymous@<realm> when pseudonym is not available
             config.enterpriseConfig.setAnonymousIdentity(anonAtRealm);
         }
+    }
+
+    /**
+     * Set the MAC address based on the provided WifiConfiguration.
+     *
+     * <p>The MAC address is set based on the MAC randomization setting of the configuration and
+     * the MAC randomization capabilities of the device and the MAC randomization force-disable
+     * list.
+     *
+     * @param config The WifiConfiguration to set the MAC address based on.
+     * @return The status of the MAC address setting operation.
+     */
+    @VisibleForTesting
+    public SetMacAddressStatus setMacAddressBasedOnWifiConfigurationStatus(
+            WifiConfiguration config) {
+        SetMacAddressStatus setMacStatus = SetMacAddressStatus.SUCCESS;
+
+        if (mWifiGlobals.isConnectedMacRandomizationEnabled()) {
+            boolean isMacRandomizationForceDisabled = isMacRandomizationForceDisabledOnSsid(config);
+            if (config.macRandomizationSetting == WifiConfiguration.RANDOMIZATION_NONE
+                    || isMacRandomizationForceDisabled) {
+                setMacStatus = setCurrentMacToFactoryMac(config);
+            } else {
+                setMacStatus = configureRandomizedMacAddress(config);
+            }
+            if (isMacRandomizationForceDisabled
+                    && config.macRandomizationSetting != WifiConfiguration.RANDOMIZATION_NONE) {
+                // update WifiConfigManager to disable MAC randomization so Settings show the right
+                // MAC randomization information.
+                config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_NONE;
+                mWifiConfigManager.addOrUpdateNetwork(config, Process.SYSTEM_UID);
+            }
+
+            if (setMacStatus != SetMacAddressStatus.SUCCESS
+                    && setMacStatus != SetMacAddressStatus.MAC_ADDRESS_ALREADY_SET) {
+                Log.e(getTag(), "Failed to update MAC address on Wifi configuration, status: "
+                        + setMacStatus.name());
+            }
+        }
+        return setMacStatus;
     }
 
     private boolean isMacRandomizationForceDisabledOnSsid(WifiConfiguration config) {
@@ -9329,5 +9655,31 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
         if (mIpClient != null) {
             setCurrentMulticastFilter();
         }
+    }
+
+    private void unregisterConnectivityDiagnosticsCallbackIfNeeded() {
+        if (mConnectivityDiagnosticsCallback == null) {
+            return;
+        }
+
+        ConnectivityDiagnosticsManager manager = getConnectivityDiagnosticsManager();
+        if (manager == null) {
+            return;
+        }
+
+        manager.unregisterConnectivityDiagnosticsCallback(mConnectivityDiagnosticsCallback);
+        mConnectivityDiagnosticsCallback = null;
+        logd("Unregistered mConnectivityDiagnosticsCallback");
+    }
+
+    private ConnectivityDiagnosticsManager getConnectivityDiagnosticsManager() {
+        if (mConnectivityDiagnosticsManager == null) {
+            mConnectivityDiagnosticsManager =
+                    mContext.getSystemService(ConnectivityDiagnosticsManager.class);
+            if (mConnectivityDiagnosticsManager == null) {
+                loge("ConnectivityDiagnosticsManager is null");
+            }
+        }
+        return mConnectivityDiagnosticsManager;
     }
 }

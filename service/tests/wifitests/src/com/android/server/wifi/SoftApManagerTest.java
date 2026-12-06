@@ -359,6 +359,7 @@ public class SoftApManagerTest extends WifiBaseTest {
         when(mWifiInjector.getContext()).thenReturn(mContext);
         when(mWifiInjector.getDeviceConfigFacade()).thenReturn(mDeviceConfigFacade);
         when(mDeviceConfigFacade.getFeatureFlags()).thenReturn(mFeatureFlags);
+        when(mFeatureFlags.softapTrafficMonitor()).thenReturn(true);
         when(mWifiNative.isItPossibleToCreateApIface(any())).thenReturn(true);
         when(mWifiNative.isItPossibleToCreateBridgedApIface(any())).thenReturn(true);
         when(mWifiNative.isApSetMacAddressSupported(any())).thenReturn(true);
@@ -1087,11 +1088,70 @@ public class SoftApManagerTest extends WifiBaseTest {
 
         ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
         order.verify(mCallback).onStateChanged(eq(new SoftApState(
+                WifiManager.WIFI_AP_STATE_DISABLING, WifiManager.SAP_DISABLE_REASON_CODE_GENERAL,
+                TEST_TETHERING_REQUEST, TEST_INTERFACE_NAME)));
+        if (SdkLevel.isAtLeastSv2()) {
+            order.verify(mContext).sendBroadcastAsUser(intentCaptor.capture(),
+                    eq(UserHandle.ALL), eq(android.Manifest.permission.ACCESS_WIFI_STATE));
+        } else {
+            order.verify(mContext).sendStickyBroadcastAsUser(intentCaptor.capture(),
+                    eq(UserHandle.ALL));
+        }
+        checkApStateChangedBroadcast(intentCaptor.getValue(), WIFI_AP_STATE_DISABLING,
+                WIFI_AP_STATE_ENABLED, HOTSPOT_NO_ERROR, TEST_INTERFACE_NAME,
+                softApModeConfig.getTargetMode());
+
+        order.verify(mCallback).onStateChanged(eq(new SoftApState(
+                WIFI_AP_STATE_DISABLED, WifiManager.SAP_DISABLE_REASON_CODE_GENERAL,
+                TEST_TETHERING_REQUEST, TEST_INTERFACE_NAME)));
+        verify(mSarManager).setSapWifiState(WifiManager.WIFI_AP_STATE_DISABLED);
+        verify(mWifiDiagnostics).stopLogging(TEST_INTERFACE_NAME);
+        if (SdkLevel.isAtLeastSv2()) {
+            order.verify(mContext).sendBroadcastAsUser(intentCaptor.capture(),
+                    eq(UserHandle.ALL), eq(android.Manifest.permission.ACCESS_WIFI_STATE));
+        } else {
+            order.verify(mContext).sendStickyBroadcastAsUser(intentCaptor.capture(),
+                    eq(UserHandle.ALL));
+        }
+        checkApStateChangedBroadcast(intentCaptor.getValue(), WIFI_AP_STATE_DISABLED,
+                WIFI_AP_STATE_DISABLING, HOTSPOT_NO_ERROR, TEST_INTERFACE_NAME,
+                softApModeConfig.getTargetMode());
+        order.verify(mListener).onStopped(mSoftApManager);
+        verify(mCmiMonitor).unregisterListener(mCmiListenerCaptor.getValue());
+        verify(mWifiMetrics).writeSoftApStoppedEvent(eq(SoftApManager.STOP_EVENT_STOPPED),
+                any(), anyInt(), anyBoolean(), anyBoolean(), anyBoolean(), anyInt(), anyBoolean(),
+                eq(sessionDurationSeconds), anyInt(), anyInt(), anyInt(), anyBoolean(), anyInt(),
+                anyInt(), any());
+    }
+
+    @Test
+    public void stopWhenStarted_flagDisabled() throws Exception {
+        when(mFeatureFlags.softapTrafficMonitor()).thenReturn(false);
+
+        SoftApModeConfiguration softApModeConfig =
+                new SoftApModeConfiguration(WifiManager.IFACE_IP_MODE_TETHERED, null,
+                mTestSoftApCapability, TEST_COUNTRY_CODE, TEST_TETHERING_REQUEST);
+        startSoftApAndVerifyEnabled(softApModeConfig);
+
+        // reset to clear verified Intents for ap state change updates
+        reset(mContext);
+        when(mContext.getResourceCache()).thenReturn(mResourceCache);
+
+        InOrder order = inOrder(mCallback, mListener, mContext);
+
+        int sessionDurationSeconds = 3000;
+        when(mClock.getWallClockMillis()).thenReturn(
+                TEST_START_TIME_MILLIS + (sessionDurationSeconds * 1000L));
+        mSoftApManager.stop();
+        mLooper.dispatchAll();
+
+        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
+        order.verify(mCallback).onStateChanged(eq(new SoftApState(
                 WifiManager.WIFI_AP_STATE_DISABLING, 0,
                 TEST_TETHERING_REQUEST, TEST_INTERFACE_NAME)));
         if (SdkLevel.isAtLeastSv2()) {
             order.verify(mContext).sendBroadcastAsUser(intentCaptor.capture(),
-                eq(UserHandle.ALL), eq(android.Manifest.permission.ACCESS_WIFI_STATE));
+                    eq(UserHandle.ALL), eq(android.Manifest.permission.ACCESS_WIFI_STATE));
         } else {
             order.verify(mContext).sendStickyBroadcastAsUser(intentCaptor.capture(),
                     eq(UserHandle.ALL));
@@ -1107,7 +1167,7 @@ public class SoftApManagerTest extends WifiBaseTest {
         verify(mWifiDiagnostics).stopLogging(TEST_INTERFACE_NAME);
         if (SdkLevel.isAtLeastSv2()) {
             order.verify(mContext).sendBroadcastAsUser(intentCaptor.capture(),
-                eq(UserHandle.ALL), eq(android.Manifest.permission.ACCESS_WIFI_STATE));
+                    eq(UserHandle.ALL), eq(android.Manifest.permission.ACCESS_WIFI_STATE));
         } else {
             order.verify(mContext).sendStickyBroadcastAsUser(intentCaptor.capture(),
                     eq(UserHandle.ALL));
@@ -1144,7 +1204,8 @@ public class SoftApManagerTest extends WifiBaseTest {
         mLooper.dispatchAll();
         ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
         order.verify(mCallback).onStateChanged(eq(new SoftApState(
-                WifiManager.WIFI_AP_STATE_DISABLING, 0,
+                WifiManager.WIFI_AP_STATE_DISABLING,
+                WifiManager.SAP_DISABLE_REASON_CODE_INTERFACE_ERROR,
                 TEST_TETHERING_REQUEST, TEST_INTERFACE_NAME)));
         if (SdkLevel.isAtLeastSv2()) {
             order.verify(mContext).sendBroadcastAsUser(intentCaptor.capture(),
@@ -1158,7 +1219,8 @@ public class SoftApManagerTest extends WifiBaseTest {
                 softApModeConfig.getTargetMode());
 
         order.verify(mCallback).onStateChanged(eq(new SoftApState(
-                WifiManager.WIFI_AP_STATE_DISABLED, 0,
+                WifiManager.WIFI_AP_STATE_DISABLED,
+                WifiManager.SAP_DISABLE_REASON_CODE_INTERFACE_ERROR,
                 TEST_TETHERING_REQUEST, TEST_INTERFACE_NAME)));
         if (SdkLevel.isAtLeastSv2()) {
             order.verify(mContext).sendBroadcastAsUser(intentCaptor.capture(),
@@ -1187,9 +1249,11 @@ public class SoftApManagerTest extends WifiBaseTest {
         mLooper.dispatchAll();
         verify(mListener).onStopped(mSoftApManager);
 
-        verify(mCallback).onStateChanged(eq(new SoftApState(WifiManager.WIFI_AP_STATE_DISABLING, 0,
+        verify(mCallback).onStateChanged(eq(new SoftApState(WifiManager.WIFI_AP_STATE_DISABLING,
+                WifiManager.SAP_DISABLE_REASON_CODE_GENERAL,
                 TEST_TETHERING_REQUEST, TEST_INTERFACE_NAME)));
-        verify(mCallback).onStateChanged(eq(new SoftApState(WifiManager.WIFI_AP_STATE_DISABLED, 0,
+        verify(mCallback).onStateChanged(eq(new SoftApState(WifiManager.WIFI_AP_STATE_DISABLED,
+                WifiManager.SAP_DISABLE_REASON_CODE_GENERAL,
                 TEST_TETHERING_REQUEST, TEST_INTERFACE_NAME)));
 
         reset(mCallback);
@@ -1222,7 +1286,8 @@ public class SoftApManagerTest extends WifiBaseTest {
         mLooper.dispatchAll();
 
         order.verify(mCallback).onStateChanged(eq(new SoftApState(
-                WifiManager.WIFI_AP_STATE_FAILED, WifiManager.SAP_START_FAILURE_GENERAL,
+                WifiManager.WIFI_AP_STATE_FAILED,
+                WifiManager.SAP_START_FAILURE_GENERAL,
                 TEST_TETHERING_REQUEST, TEST_INTERFACE_NAME)));
         order.verify(mListener).onStopped(mSoftApManager);
         ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
@@ -1236,8 +1301,9 @@ public class SoftApManagerTest extends WifiBaseTest {
 
         List<Intent> capturedIntents = intentCaptor.getAllValues();
         checkApStateChangedBroadcast(capturedIntents.get(0), WIFI_AP_STATE_FAILED,
-                WIFI_AP_STATE_ENABLED, WifiManager.SAP_START_FAILURE_GENERAL, TEST_INTERFACE_NAME,
-                softApModeConfig.getTargetMode());
+                WIFI_AP_STATE_ENABLED,
+                WifiManager.SAP_START_FAILURE_GENERAL,
+                TEST_INTERFACE_NAME, softApModeConfig.getTargetMode());
         checkApStateChangedBroadcast(capturedIntents.get(1), WIFI_AP_STATE_DISABLING,
                 WIFI_AP_STATE_FAILED, HOTSPOT_NO_ERROR, TEST_INTERFACE_NAME,
                 softApModeConfig.getTargetMode());
@@ -1302,8 +1368,9 @@ public class SoftApManagerTest extends WifiBaseTest {
 
         List<Intent> capturedIntents = intentCaptor.getAllValues();
         checkApStateChangedBroadcast(capturedIntents.get(0), WIFI_AP_STATE_FAILED,
-                WIFI_AP_STATE_ENABLED, WifiManager.SAP_START_FAILURE_GENERAL, TEST_INTERFACE_NAME,
-                softApModeConfig.getTargetMode());
+                WIFI_AP_STATE_ENABLED,
+                WifiManager.SAP_START_FAILURE_GENERAL,
+                TEST_INTERFACE_NAME, softApModeConfig.getTargetMode());
         checkApStateChangedBroadcast(capturedIntents.get(1), WIFI_AP_STATE_DISABLING,
                 WIFI_AP_STATE_FAILED, HOTSPOT_NO_ERROR, TEST_INTERFACE_NAME,
                 softApModeConfig.getTargetMode());
@@ -2206,6 +2273,26 @@ public class SoftApManagerTest extends WifiBaseTest {
 
         verify(mWifiNative).teardownInterface(TEST_INTERFACE_NAME);
         verify(mFakeSoftApNotifier).showSoftApShutdownTimeoutExpiredNotification();
+        verify(mWifiMetrics).writeSoftApStoppedEvent(eq(SoftApManager.STOP_EVENT_NO_USAGE_TIMEOUT),
+                any(), anyInt(), anyBoolean(), anyBoolean(), anyBoolean(), anyInt(), anyBoolean(),
+                anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean(), anyInt(), anyInt(), any());
+    }
+
+    @Test
+    public void stopsSoftApOnTimeoutMessageWithoutNotificationForLocalOnly() throws Exception {
+        SoftApModeConfiguration apConfig =
+                new SoftApModeConfiguration(WifiManager.IFACE_IP_MODE_LOCAL_ONLY, null,
+                mTestSoftApCapability, TEST_COUNTRY_CODE, TEST_TETHERING_REQUEST);
+        startSoftApAndVerifyEnabled(apConfig);
+
+        mockSoftApInfoUpdateAndVerifyAfterSapStarted(false, true);
+
+        mAlarmManager.dispatch(
+                mSoftApManager.SOFT_AP_SEND_MESSAGE_TIMEOUT_TAG + TEST_INTERFACE_NAME);
+        mLooper.dispatchAll();
+
+        verify(mWifiNative).teardownInterface(TEST_INTERFACE_NAME);
+        verify(mFakeSoftApNotifier, never()).showSoftApShutdownTimeoutExpiredNotification();
         verify(mWifiMetrics).writeSoftApStoppedEvent(eq(SoftApManager.STOP_EVENT_NO_USAGE_TIMEOUT),
                 any(), anyInt(), anyBoolean(), anyBoolean(), anyBoolean(), anyInt(), anyBoolean(),
                 anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean(), anyInt(), anyInt(), any());
@@ -4567,7 +4654,6 @@ public class SoftApManagerTest extends WifiBaseTest {
 
     @Test
     public void testStartSoftApAutoUpgradeTo2g6gDbs() throws Exception {
-        when(mFeatureFlags.upgradeSingle6ghzHotspotToDualBand()).thenReturn(true);
         assumeTrue(SdkLevel.isAtLeastS());
         when(mResourceCache.getBoolean(
                 R.bool.config_wifiSoftapUpgradeTetheredTo2g6gBridgedIfBandIs6g))
@@ -4595,32 +4681,7 @@ public class SoftApManagerTest extends WifiBaseTest {
     }
 
     @Test
-    public void testStartSoftApDoesNotAutoUpgradeTo2g6gDbsWhenFlagDisabled() throws Exception {
-        when(mFeatureFlags.upgradeSingle6ghzHotspotToDualBand()).thenReturn(false);
-        assumeTrue(SdkLevel.isAtLeastS());
-        when(mResourceCache.getBoolean(
-                R.bool.config_wifiSoftapUpgradeTetheredTo2g6gBridgedIfBandIs6g))
-                .thenReturn(true);
-
-        mPersistentApConfig = new SoftApConfiguration.Builder(mPersistentApConfig)
-                .setBand(SoftApConfiguration.BAND_6GHZ)
-                .setPassphrase(TEST_PASSWORD, SoftApConfiguration.SECURITY_TYPE_WPA3_SAE)
-                .build();
-        when(mWifiApConfigStore.getApConfiguration()).thenReturn(mPersistentApConfig);
-
-        SoftApCapability with6GhzCapability = new SoftApCapability(mTestSoftApCapability);
-        with6GhzCapability.setSupportedChannelList(
-                SoftApConfiguration.BAND_6GHZ, new int[]{5, 21});
-        SoftApModeConfiguration apConfig = new SoftApModeConfiguration(
-                WifiManager.IFACE_IP_MODE_TETHERED, null,
-                with6GhzCapability, TEST_COUNTRY_CODE, TEST_TETHERING_REQUEST);
-        // Expect no upgrade, so the config should remain single-band 6GHz.
-        startSoftApAndVerifyEnabled(apConfig, mPersistentApConfig, false);
-    }
-
-    @Test
     public void testStartSoftApDoesNotAutoUpgradeTo2g6gDbsWhenOverlayIsFalse() throws Exception {
-        when(mFeatureFlags.upgradeSingle6ghzHotspotToDualBand()).thenReturn(true);
         assumeTrue(SdkLevel.isAtLeastS());
         when(mResourceCache.getBoolean(
                 R.bool.config_wifiSoftapUpgradeTetheredTo2g6gBridgedIfBandIs6g))
@@ -4812,7 +4873,6 @@ public class SoftApManagerTest extends WifiBaseTest {
     @Test
     public void testStartSoftApDoesNotAutoUpgradeTo2g6gDbsAndFallsBackWhen6ghzNotAvailable()
             throws Exception {
-        when(mFeatureFlags.upgradeSingle6ghzHotspotToDualBand()).thenReturn(true);
         assumeTrue(SdkLevel.isAtLeastS());
         // Enable both overlays to test fallback behavior.
         when(mResourceCache.getBoolean(

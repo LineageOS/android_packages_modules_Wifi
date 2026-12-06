@@ -37,6 +37,7 @@ import android.net.wifi.WifiConnectedSessionInfo;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiScanner;
+import android.net.wifi.WifiSignalPollResults;
 import android.net.wifi.WifiUsabilityStatsEntry;
 import android.os.Build;
 import android.os.IBinder;
@@ -48,19 +49,20 @@ import android.util.Log;
 import androidx.annotation.RequiresApi;
 
 import com.android.internal.annotations.VisibleForTesting;
-import com.android.modules.utils.build.SdkLevel;
 import com.android.server.wifi.ActiveModeManager.ClientRole;
 import com.android.server.wifi.ml_connected_scorer.MlConnectedScorer;
+import com.android.server.wifi.ml_connected_scorer2.MlConnectedScorer2;
 import com.android.server.wifi.proto.WifiStatsLog;
 import com.android.server.wifi.util.RssiUtil;
 import com.android.server.wifi.util.StringUtil;
-import com.android.wifi.flags.Flags;
 import com.android.wifi.resources.R;
 
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
 import java.util.Calendar;
 import java.util.LinkedList;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.StringJoiner;
 
 /**
@@ -77,7 +79,8 @@ public class WifiScoreReport {
 
     private static final int WIFI_CONNECTED_NETWORK_SCORER_IDENTIFIER = 0;
     private static final int INVALID_SESSION_ID = -1;
-    private static final int WIFI_SCORE_TO_TERMINATE_CONNECTION_BLOCKLIST_BSSID = -2;
+    @VisibleForTesting
+    static final String EXTERNAL_SCORER_NAME = "EXTERNAL_SCORER";
 
     /**
      * Set lingering score to be artificially lower than all other scores so that it will force
@@ -91,11 +94,8 @@ public class WifiScoreReport {
     int mLegacyIntScore = ConnectedScorer.WIFI_INITIAL_SCORE;
     // Cache of the last usability status
     private boolean mIsUsable = true;
-    private int mExternalScorerPredictionStatusForEvaluation =
-            WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__WIFI_PREDICTED_USABILITY_STATE__WIFI_USABILITY_PREDICTED_NONE;
-    private int mAospScorerPredictionStatusForEvaluation =
-            WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__WIFI_PREDICTED_USABILITY_STATE__WIFI_USABILITY_PREDICTED_NONE;
-    private int mLastInternalScorerType = SCORER_TYPE_INVALID;
+    // Map of the connected scorer name to the connected score results from all scorers.
+    private Map<String, ConnectedScoreResult> mConnectedScoreResultsMap = new HashMap<>();
 
     /**
      * If true, indicates that the associated {@link ClientModeImpl} instance is lingering
@@ -124,6 +124,7 @@ public class WifiScoreReport {
     @VisibleForTesting
     VelocityBasedConnectedScorer mVelocityBasedConnectedScorer;
     private MlConnectedScorer mMlConnectedScorer;
+    private MlConnectedScorer2 mMlConnectedScorer2;
     private final WifiSettingsStore mWifiSettingsStore;
     private int mSessionIdNoReset = INVALID_SESSION_ID;
     // Indicate whether current network is selected by the user
@@ -169,8 +170,6 @@ public class WifiScoreReport {
             }
             long millis = mClock.getWallClockMillis();
             mLegacyIntScore = score;
-            // Only primary network can have external scorer.
-            updateWifiMetrics(millis, SCORER_TYPE_INVALID, -1, -1, "NA", score);
         }
 
         @Override
@@ -192,20 +191,20 @@ public class WifiScoreReport {
             // redundant codes below and in ClientModeImpl#fetchRssiLinkSpeedAndFrequencyNative.
             WifiSignalPollResults pollResults = mWifiNative.signalPoll(mInterfaceName);
             if (pollResults != null) {
-                int newRssi = RssiUtil.calculateAdjustedRssi(pollResults.getRssi());
-                int newTxLinkSpeed = pollResults.getTxLinkSpeed();
-                int newFrequency = pollResults.getFrequency();
-                int newRxLinkSpeed = pollResults.getRxLinkSpeed();
+                int newRssi = RssiUtil.calculateAdjustedRssi(pollResults.getRssiDbm());
+                int newTxLinkSpeed = pollResults.getTxLinkSpeedMbps();
+                int newFrequency = pollResults.getFrequencyMhz();
+                int newRxLinkSpeed = pollResults.getRxLinkSpeedMbps();
 
                 /* Set link specific signal poll results */
                 for (MloLink link : mWifiInfo.getAffiliatedMloLinks()) {
                     int linkId = link.getLinkId();
-                    link.setRssi(pollResults.getRssi(linkId));
-                    link.setTxLinkSpeedMbps(pollResults.getTxLinkSpeed(linkId));
-                    link.setRxLinkSpeedMbps(pollResults.getRxLinkSpeed(linkId));
+                    link.setRssi(pollResults.getRssiDbm(linkId));
+                    link.setTxLinkSpeedMbps(pollResults.getTxLinkSpeedMbps(linkId));
+                    link.setRxLinkSpeedMbps(pollResults.getRxLinkSpeedMbps(linkId));
                     link.setChannel(ScanResult.convertFrequencyMhzToChannelIfSupported(
-                            pollResults.getFrequency(linkId)));
-                    link.setBand(ScanResult.toBand(pollResults.getFrequency(linkId)));
+                            pollResults.getFrequencyMhz(linkId)));
+                    link.setBand(ScanResult.toBand(pollResults.getFrequencyMhz(linkId)));
                 }
 
                 if (newRssi > WifiInfo.INVALID_RSSI) {
@@ -232,10 +231,9 @@ public class WifiScoreReport {
             // TODO(b/153075963): This should not be plumbed through WifiMetrics
             com.android.server.wifi.proto.nano.WifiMetricsProto.WifiUsabilityStatsEntry statsEntry =
                     mWifiMetrics.buildStatsEntry(mInterfaceName, mWifiInfo, stats, false, 0);
-            WifiUsabilityStatsEntry parcelableStatsEntry =
-                    mWifiMetrics.createNewWifiUsabilityStatsEntryParcelable(statsEntry,
-                            stats, mWifiInfo);
-            mWifiMetrics.sendWifiUsabilityStats(statsEntry, parcelableStatsEntry);
+            mWifiMetrics.sendWifiUsabilityStats(statsEntry,
+                    mWifiMetrics.createNewWifiUsabilityStatsEntryParcelable(statsEntry, stats,
+                            mWifiInfo));
             mWifiMetrics.addWifiUsabilityStatsEntries(statsEntry);
         }
 
@@ -250,8 +248,18 @@ public class WifiScoreReport {
                         + " isUsable=" + isUsable);
                 return;
             }
-            mExternalScorerPredictionStatusForEvaluation =
-                    convertToPredictionStatusForEvaluation(isUsable);
+            mConnectedScoreResultsMap.put(EXTERNAL_SCORER_NAME,
+                    ConnectedScoreResult.builder()
+                            .setScore(mLegacyIntScore)
+                            .setAdjustedScore(mLegacyIntScore)
+                            .setIsWifiUsable(isUsable)
+                            .setScorerName(EXTERNAL_SCORER_NAME)
+                            .setIsUsed(true)
+                            .build());
+            mWifiInfo.setScore(mLegacyIntScore);
+            logLinkMetrics(mClock.getWallClockMillis(), getCurrentNetId(),
+                    mConnectedScoreResultsMap);
+
             if (mIsUsable != isUsable) {
                 Log.i(TAG, "notifyStatusUpdate: isUsable changed from " + mIsUsable + " to "
                         + isUsable);
@@ -297,6 +305,8 @@ public class WifiScoreReport {
             mWifiMetrics.setScorerPredictedWifiUsabilityState(mInterfaceName,
                     mIsUsable ? WifiMetrics.WifiUsabilityState.USABLE
                             : WifiMetrics.WifiUsabilityState.UNUSABLE);
+            // Only primary network can have external scorer.
+            // Call notifyScoreUpdate() before this to update the mLegacyIntScore.
         }
 
         @Override
@@ -399,7 +409,9 @@ public class WifiScoreReport {
      */
     public void setShouldReduceNetworkScore(boolean shouldReduceNetworkScore) {
         Log.d(TAG, "setShouldReduceNetworkScore=" + shouldReduceNetworkScore
-                + " mNetworkAgent is null? " + (mNetworkAgent == null));
+                + " mNetworkAgent is null? " + (mNetworkAgent == null)
+                + " mInterfaceName=" + mInterfaceName
+                + " hash=" + System.identityHashCode(this));
         mShouldReduceNetworkScore = shouldReduceNetworkScore;
         // inform the external scorer that ongoing session has ended (since the score is no longer
         // under their control)
@@ -415,14 +427,10 @@ public class WifiScoreReport {
      */
     private void reportNetworkScoreToConnectivityServiceIfNecessary(int adjustedScore,
             boolean isUsable) {
+        boolean isUsableChanged = isUsable != mWifiInfo.isUsable();
         mWifiInfo.setUsable(isUsable);
-        if (adjustedScore == mWifiInfo.getScore()) {
+        if (!isUsableChanged) {
             return;
-        } else {
-            if (mVerboseLoggingEnabled) {
-                Log.d(TAG, "report new wifi score " + adjustedScore);
-            }
-            mWifiInfo.setScore(adjustedScore);
         }
         // only send network score if not lingering. If lingering, would have already sent score at
         // start of lingering.
@@ -481,6 +489,7 @@ public class WifiScoreReport {
         public void startSession(int sessionId, boolean isUserSelected,
                 boolean isPreEvaluationActive, boolean isCarrierNetwork) {
             if (sessionId == INVALID_SESSION_ID) {
+                Log.e(TAG, "Invalid session id " + sessionId);
                 throw new IllegalArgumentException();
             }
             if (mSessionId != INVALID_SESSION_ID) {
@@ -490,6 +499,7 @@ public class WifiScoreReport {
             }
             // Bail now if the scorer has gone away
             if (this != mWifiConnectedNetworkScorerHolder) {
+                Log.w(TAG, "Bailing from startSession because the scorer has gone away");
                 return;
             }
             mSessionId = sessionId;
@@ -589,6 +599,7 @@ public class WifiScoreReport {
             WifiConfigManager wifiConfigManager,
             ConnectedScorerHelper connectedScorerHelper,
             MlConnectedScorer mlConnectedScorer,
+            MlConnectedScorer2 mlConnectedScorer2,
             NetworkPreEvaluationManager networkPreEvaluationManager) {
         mScoringParams = scoringParams;
         mClock = clock;
@@ -596,6 +607,7 @@ public class WifiScoreReport {
         mVelocityBasedConnectedScorer = new VelocityBasedConnectedScorer(scoringParams, wifiGlobals,
                 connectedScorerHelper);
         mMlConnectedScorer = mlConnectedScorer;
+        mMlConnectedScorer2 = mlConnectedScorer2;
         mWifiMetrics = wifiMetrics;
         mWifiInfo = wifiInfo;
         mWifiNative = wifiNative;
@@ -628,7 +640,7 @@ public class WifiScoreReport {
      */
     public void reset() {
         mSessionNumber++;
-        clearScorerPredictionStatusForEvaluation();
+        clearConnectedScoreResultsMap();
         mLegacyIntScore = isPrimary() ? ConnectedScorer.WIFI_INITIAL_SCORE
                 : ConnectedScorer.WIFI_SECONDARY_INITIAL_SCORE;
         mIsUsable = true;
@@ -640,8 +652,14 @@ public class WifiScoreReport {
         if (mMlConnectedScorer != null) {
             mMlConnectedScorer.reset();
         }
+        if (mMlConnectedScorer2 != null) {
+            mMlConnectedScorer2.reset();
+        }
         mLastLowScoreScanTimestampMs = INVALID_TIMESTAMP_MS;
         mLastNudCheckTimeMs = INVALID_TIMESTAMP_MS;
+        if (mNetworkPreEvaluationManager != null) {
+            mNetworkPreEvaluationManager.clearPendingPreEvaluation();
+        }
         if (mVerboseLoggingEnabled) Log.d(TAG, "reset");
     }
 
@@ -679,6 +697,13 @@ public class WifiScoreReport {
         } else if (internalScorerType == SCORER_TYPE_ML && isPrimary()) {
             scoreResult = mMlConnectedScorer.generateScoreResult(mWifiInfo, statsEntry, millis,
                     isPrimary());
+            if (mMlConnectedScorer2 != null) {
+                // For evaluation purposes only
+                ConnectedScoreResult theOtherScorerResult = mMlConnectedScorer2.generateScoreResult(
+                        mWifiInfo, statsEntry, millis, isPrimary());
+                mConnectedScoreResultsMap.put(theOtherScorerResult.scorerName(),
+                        theOtherScorerResult);
+            }
         } else {
             return;
         }
@@ -686,25 +711,26 @@ public class WifiScoreReport {
         statsEntry.setInternalScore(adjustedScore);
         statsEntry.setInternalScorerType(internalScorerType);
 
-        mLastInternalScorerType = internalScorerType;
-        mAospScorerPredictionStatusForEvaluation =
-                convertToPredictionStatusForEvaluation(scoreResult.isWifiUsable());
-        mWifiMetrics.setScorerPredictedWifiUsabilityState(mInterfaceName, scoreResult.isWifiUsable()
-                ? WifiMetrics.WifiUsabilityState.UNUSABLE : WifiMetrics.WifiUsabilityState.USABLE);
-
         // Bypass AOSP scorer if Wifi connected network scorer is set
         if (mWifiConnectedNetworkScorerHolder != null) {
+            mConnectedScoreResultsMap.put(scoreResult.scorerName(), scoreResult);
             return;
         }
+        mWifiMetrics.setScorerPredictedWifiUsabilityState(mInterfaceName,
+                scoreResult.isWifiUsable()
+                        ? WifiMetrics.WifiUsabilityState.USABLE
+                        : WifiMetrics.WifiUsabilityState.UNUSABLE);
+        scoreResult = scoreResult.toBuilder().setIsUsed(true).build();
+        mConnectedScoreResultsMap.put(scoreResult.scorerName(), scoreResult);
+        mWifiInfo.setScore(scoreResult.adjustedScore());
 
         if (mAdaptiveConnectivityEnabledSettingObserver.get()
                 && mWifiSettingsStore.isWifiScoringEnabled()) {
             // Trigger Wi-Fi scan
-            if (mActiveModeWarden.canRequestSecondaryTransientClientModeManager()) {
-                if (mConnectedScorerHelper.triggerScanIfNeeded(mLastLowScoreScanTimestampMs,
-                        mClock.getElapsedSinceBootMillis(), scoreResult.shouldTriggerScan())) {
-                    mLastLowScoreScanTimestampMs = mClock.getElapsedSinceBootMillis();
-                }
+            if (mConnectedScorerHelper.triggerScanIfNeeded(mLastLowScoreScanTimestampMs,
+                    mClock.getElapsedSinceBootMillis(), scoreResult.shouldTriggerScan(),
+                    internalScorerType)) {
+                mLastLowScoreScanTimestampMs = mClock.getElapsedSinceBootMillis();
             }
             // Check NUD
             if (scoreResult.shouldCheckNud()) {
@@ -738,8 +764,7 @@ public class WifiScoreReport {
             mIsUsable = true;
         }
 
-        updateWifiMetrics(millis, internalScorerType, scoreResult.score(), adjustedScore,
-                String.valueOf(mIsUsable), -1);
+        logLinkMetrics(millis, getCurrentNetId(), mConnectedScoreResultsMap);
     }
 
     private boolean enoughTimePassedSinceLastLowConnectedScoreScan() {
@@ -781,16 +806,6 @@ public class WifiScoreReport {
         return (int) (((long) netId * 10 + (8 - (netId % 9))) % Integer.MAX_VALUE + 1);
     }
 
-    private void updateWifiMetrics(long now, int internalScorerType, int internalScore,
-             int internalAdjustedScore, String internalIsUsable, int externalScore) {
-        int netId = getCurrentNetId();
-
-        logLinkMetrics(now, netId, internalScorerType, internalScore, internalAdjustedScore,
-                internalIsUsable, externalScore);
-        mWifiMetrics.incrementWifiScoreCount(mInterfaceName,
-                internalScorerType == SCORER_TYPE_INVALID ? externalScore : internalAdjustedScore);
-    }
-
     /** Called when the IpClientManager is changed. */
     public void setIpClientManager(@Nullable IpClientManager ipClientManager) {
         mIpClientManager = ipClientManager;
@@ -817,15 +832,9 @@ public class WifiScoreReport {
     /**
      * Data logging for dumpsys
      */
-    private void logLinkMetrics(long now, int netId, int internalScorerType, int internalScore,
-            int internalAdjustedScore, String internalIsUsable, int externalScore) {
+    private void logLinkMetrics(long now, int netId,
+            Map<String, ConnectedScoreResult> connectedScoreResultsMap) {
         if (now < FIRST_REASONABLE_WALL_CLOCK) return;
-        double filteredRssi = -1;
-        double rssiThreshold = -1;
-        if (mWifiConnectedNetworkScorerHolder == null) {
-            filteredRssi = mVelocityBasedConnectedScorer.getFilteredRssi();
-            rssiThreshold = mVelocityBasedConnectedScorer.getAdjustedRssiThreshold();
-        }
         WifiScoreCard.PerNetwork network = mWifiScoreCard.lookupNetwork(mWifiInfo.getSSID());
         StringJoiner stats = new StringJoiner(",");
 
@@ -836,8 +845,6 @@ public class WifiScoreReport {
         stats.add(Integer.toString(mSessionNumber));
         stats.add(Integer.toString(netId));
         stats.add(Integer.toString(mWifiInfo.getRssi()));
-        stats.add(StringUtil.doubleToString(filteredRssi, 1));
-        stats.add(Double.toString(rssiThreshold));
         stats.add(Integer.toString(mWifiInfo.getFrequency()));
         stats.add(Integer.toString(mWifiInfo.getLinkSpeed()));
         stats.add(Integer.toString(mWifiInfo.getRxLinkSpeedMbps()));
@@ -845,6 +852,9 @@ public class WifiScoreReport {
         stats.add(Long.toString(network.getRxLinkBandwidthKbps() / 1000));
         stats.add(mWifiInfo.getCalculatedTxKbps() / 1000 + "Mbps");
         stats.add(mWifiInfo.getCalculatedRxKbps() / 1000 + "Mbps");
+        stats.add(Integer.toString(mWifiInfo.getChannelUtilization()) + "%");
+        stats.add(Integer.toString(mWifiInfo.getTxFrameRetryRate()) + "%");
+        stats.add(Integer.toString(mWifiInfo.getTxPacketErrorRate()) + "%");
         stats.add(Long.toString(mWifiMetrics.getTotalBeaconRxCount()));
         stats.add(StringUtil.doubleToString(mWifiInfo.getSuccessfulTxPacketsPerSecond(), 2));
         stats.add(StringUtil.doubleToString(mWifiInfo.getRetriedTxPacketsPerSecond(), 2));
@@ -852,16 +862,9 @@ public class WifiScoreReport {
         stats.add(StringUtil.doubleToString(mWifiInfo.getSuccessfulRxPacketsPerSecond(), 2));
         stats.add(Integer.toString(mNudYes));
         stats.add(Integer.toString(mNudCount));
-        String internalScorerName = switch (internalScorerType) {
-            case SCORER_TYPE_VELOCITY -> "Velocity";
-            case SCORER_TYPE_ML -> "ML";
-            default -> "Invalid";
-        };
-        stats.add(internalScorerName);
-        stats.add(Integer.toString(internalScore));
-        stats.add(Integer.toString(internalAdjustedScore));
-        stats.add(internalIsUsable);
-        stats.add(Integer.toString(externalScore));
+        for (ConnectedScoreResult connectedScoreResult : connectedScoreResultsMap.values()) {
+            stats.add(connectedScoreResult.toString());
+        }
         // MLO stats
         for (MloLink link : mWifiInfo.getAffiliatedMloLinks()) {
             StringJoiner mloStats = new StringJoiner(",", "{", "}");
@@ -920,11 +923,10 @@ public class WifiScoreReport {
         // existing print as {link1Id,link1Rssi ... ,link1UsageState}, {link2Id,link2Rssi ... ,
         // link2UsageState}, ..etc.
         pw.println(
-                "time,session,netid,rssi,filtered_rssi,rssi_threshold,freq,txLinkSpeed,"
-                    + "rxLinkSpeed,txTput,rxTput,calculatedTx,calculatedRx,bcnCnt,tx_good,"
-                    + "tx_retry,tx_bad,rx_pps,nudrq,nuds,"
-                    + "internalScorerType, internalScore, internalAdjustedScore, internalIsUsable,"
-                    + " externalScore,"
+                "time,session,netid,rssi,freq,txLinkSpeed,"
+                    + "rxLinkSpeed,txTput,rxTput,calculatedTx,calculatedRx,CU,FRR,PER,bcnCnt,"
+                    + "tx_good,tx_retry,tx_bad,rx_pps,nudrq,nuds,"
+                    + "score_results,"
                     + "{linkId,linkRssi,linkFreq,txLinkSpeed,rxLinkSpeed,linkBcnCnt,"
                     + "linkTxGood,linkTxRetry,linkTxBad,linkRxGood,linkMloState,linkUsageState}");
         for (String line : history) {
@@ -1043,7 +1045,9 @@ public class WifiScoreReport {
      * @return true if pre-evaluation is needed, false otherwise.
      */
     public boolean startConnectedNetworkScorer(int netId, boolean isUserSelected) {
-        Log.d(TAG, "startConnectedNetworkScorer(" + netId + ", " + isUserSelected + ")");
+        Log.d(TAG, "startConnectedNetworkScorer(" + netId + ", " + isUserSelected + ")"
+                + " mInterfaceName=" + mInterfaceName
+                + " hash=" + System.identityHashCode(this));
         mIsUserSelected = isUserSelected;
         final int sessionId = getCurrentSessionId();
         if (mWifiConnectedNetworkScorerHolder == null
@@ -1057,11 +1061,17 @@ public class WifiScoreReport {
                 sb.append(" currentNetCapabilities=").append(getCurrentNetCapabilities());
             }
             sb.append(" sessionId=").append(sessionId);
+            sb.append(" mWifiConnectedNetworkScorerHolder=")
+                    .append(mWifiConnectedNetworkScorerHolder);
             Log.w(TAG, sb.toString());
             return false;
         }
         WifiConfiguration wifiConfiguration = mWifiConfigManager.getConfiguredNetwork(
                 mWifiInfo.getNetworkId());
+        if (wifiConfiguration == null) {
+            Log.w(TAG, "Wifi is not connected - Cannot start external scoring");
+            return false;
+        }
         mWifiInfo.setScore(isPrimary() ? ConnectedScorer.WIFI_MAX_SCORE
                 : ConnectedScorer.WIFI_SECONDARY_MAX_SCORE);
         boolean isPreEvaluationNeeded = mNetworkPreEvaluationManager.isPreEvaluationNeeded(
@@ -1077,6 +1087,8 @@ public class WifiScoreReport {
      * Stop the registered Wi-Fi connected network scorer.
      */
     public void stopConnectedNetworkScorer() {
+        Log.d(TAG, "stopConnectedNetworkScorer mInterfaceName=" + mInterfaceName
+                + " hash=" + System.identityHashCode(this));
         mNetworkAgent = null;
         if (mWifiConnectedNetworkScorerHolder == null) {
             return;
@@ -1088,6 +1100,8 @@ public class WifiScoreReport {
      * Set NetworkAgent
      */
     public void setNetworkAgent(WifiNetworkAgent agent) {
+        Log.d(TAG, "setNetworkAgent=" + agent + " mInterfaceName=" + mInterfaceName
+                + " hash=" + System.identityHashCode(this));
         WifiNetworkAgent oldAgent = mNetworkAgent;
         mNetworkAgent = agent;
         // if mNetworkAgent was null previously, then the score wasn't sent to ConnectivityService.
@@ -1140,48 +1154,15 @@ public class WifiScoreReport {
         mNetworkAgent.sendNetworkScore(getNetworkScore(adjustedScore, isUsable));
     }
 
-    private int convertToPredictionStatusForEvaluation(boolean isUsable) {
-        return isUsable
-                ? WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__WIFI_PREDICTED_USABILITY_STATE__WIFI_USABILITY_PREDICTED_USABLE
-                : WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__WIFI_PREDICTED_USABILITY_STATE__WIFI_USABILITY_PREDICTED_UNUSABLE;
+    public Map<String, ConnectedScoreResult> getConnectedScoreResultsMap() {
+        return mConnectedScoreResultsMap;
     }
 
     /**
-     * Get whether an external scorer is active for scoring.
+     * Clear the connected score results.
      */
-    public boolean isExternalScorerActive() {
-        return mWifiConnectedNetworkScorerHolder != null;
-    }
-
-    /**
-     * Get wifi predicted state for metrics
-     */
-    public int getExternalScorerPredictionStatusForEvaluation() {
-        return mExternalScorerPredictionStatusForEvaluation;
-    }
-
-    /**
-     * Get wifi predicted state for metrics
-     */
-    public int getAospScorerPredictionStatusForEvaluation() {
-        return mAospScorerPredictionStatusForEvaluation;
-    }
-
-    /**
-     * Get the internal scorer type that did the latest evaluation
-     */
-    public int getLastInternalScorerType() {
-        return mLastInternalScorerType;
-    }
-
-    /**
-     * Clear the predicted states for metrics
-     */
-    public void clearScorerPredictionStatusForEvaluation() {
-        mExternalScorerPredictionStatusForEvaluation =
-                WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__WIFI_PREDICTED_USABILITY_STATE__WIFI_USABILITY_PREDICTED_NONE;
-        mAospScorerPredictionStatusForEvaluation =
-                WifiStatsLog.SCORER_PREDICTION_RESULT_REPORTED__WIFI_PREDICTED_USABILITY_STATE__WIFI_USABILITY_PREDICTED_NONE;
+    public void clearConnectedScoreResultsMap() {
+        mConnectedScoreResultsMap.clear();
     }
 
     /** Called when the owner {@link ConcreteClientModeManager}'s role changes. */

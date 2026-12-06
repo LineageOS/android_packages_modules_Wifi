@@ -1,6 +1,7 @@
 package android.net.wifi;
 
 import android.Manifest;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.RequiresPermission;
 import android.annotation.SuppressLint;
@@ -22,7 +23,6 @@ import com.android.internal.util.Protocol;
 
 import java.util.List;
 
-/** @hide */
 @SystemApi
 @Deprecated
 @SystemService(Context.WIFI_RTT_SERVICE)
@@ -272,9 +272,9 @@ public class RttManager {
 
             return sb.toString();
         }
+
         /**
          * Implement the Parcelable interface
-         * @hide
          */
         @Override
         public int describeContents() {
@@ -283,7 +283,6 @@ public class RttManager {
 
         /**
          * Implement the Parcelable interface
-         * @hide
          */
         @Override
         public void writeToParcel(Parcel dest, int flags) {
@@ -300,8 +299,8 @@ public class RttManager {
 
         /**
          * Implement the Parcelable interface
-         * @hide
          */
+        @Hide
         public static final @android.annotation.NonNull Creator<RttCapabilities> CREATOR =
             new Creator<RttCapabilities>() {
             @Override
@@ -318,10 +317,11 @@ public class RttManager {
                 capabilities.mcVersion = in.readInt();
                 return capabilities;
             }
+
                 /**
                  * Implement the Parcelable interface
-                 * @hide
                  */
+                @Hide
                 @Override
                 public RttCapabilities[] newArray(int size) {
                     return new RttCapabilities[size];
@@ -491,9 +491,6 @@ public class RttManager {
             bandwidth = RTT_BW_20_SUPPORT;
         }
 
-        /**
-         * @hide
-         */
         public String toString() {
             StringBuilder sb = new StringBuilder();
             sb.append("deviceType=" + deviceType);
@@ -527,9 +524,7 @@ public class RttManager {
         @NonNull
         public RttParams mParams[];
 
-        /**
-         * @hide
-         */
+        @Hide
         @VisibleForTesting
         public ParcelableRttParams(RttParams[] params) {
             mParams = (params == null ? new RttParams[0] : params);
@@ -537,7 +532,6 @@ public class RttManager {
 
         /**
          * Implement the Parcelable interface
-         * @hide
          */
         @Override
         public int describeContents() {
@@ -546,7 +540,6 @@ public class RttManager {
 
         /**
          * Implement the Parcelable interface
-         * @hide
          */
         @Override
         public void writeToParcel(Parcel dest, int flags) {
@@ -576,8 +569,8 @@ public class RttManager {
 
         /**
          * Implement the Parcelable interface
-         * @hide
          */
+        @Hide
         public static final @android.annotation.NonNull Creator<ParcelableRttParams> CREATOR =
                 new Creator<ParcelableRttParams>() {
                     @Override
@@ -786,9 +779,6 @@ public class RttManager {
             mResults = results;
         }
 
-        /**
-         * @hide
-         */
         public String toString() {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < mResults.length; ++i) {
@@ -833,7 +823,6 @@ public class RttManager {
 
         /**
          * Implement the Parcelable interface
-         * @hide
          */
         @Override
         public int describeContents() {
@@ -842,7 +831,6 @@ public class RttManager {
 
         /**
          * Implement the Parcelable interface
-         * @hide
          */
         @Override
         public void writeToParcel(Parcel dest, int flags) {
@@ -888,8 +876,8 @@ public class RttManager {
 
         /**
          * Implement the Parcelable interface
-         * @hide
          */
+        @Hide
         public static final @android.annotation.NonNull Creator<ParcelableRttResults> CREATOR =
                 new Creator<ParcelableRttResults>() {
                     @Override
@@ -1226,7 +1214,8 @@ public class RttManager {
             CMD_OP_ENALBE_RESPONDER_SUCCEEDED           = BASE + 7;
     public static final int
             CMD_OP_ENALBE_RESPONDER_FAILED              = BASE + 8;
-    /** @hide */
+
+    @Hide
     public static final int CMD_OP_REG_BINDER           = BASE + 9;
 
     private final WifiRttManager mNewService;
@@ -1239,9 +1228,8 @@ public class RttManager {
      * {@link android.content.Context#getSystemService Context.getSystemService()} to retrieve
      * the standard {@link android.content.Context#WIFI_RTT_SERVICE Context.WIFI_RTT_SERVICE}.
      * @param service the new WifiRttManager service
-     *
-     * @hide
      */
+    @Hide
     public RttManager(@NonNull Context context, @NonNull WifiRttManager service) {
         mNewService = service;
         mContext = context;

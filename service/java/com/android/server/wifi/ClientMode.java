@@ -25,6 +25,9 @@ import android.net.DhcpResultsParcelable;
 import android.net.MacAddress;
 import android.net.Network;
 import android.net.wifi.BlockingOption;
+import android.net.wifi.IDeviceWiphyCapabilitiesCallback;
+import android.net.wifi.ISignalPollCallback;
+import android.net.wifi.ITxPacketCountersCallback;
 import android.net.wifi.IWifiConnectedNetworkScorer;
 import android.net.wifi.WifiAnnotations;
 import android.net.wifi.WifiConfiguration;
@@ -410,4 +413,13 @@ public interface ClientMode {
      * Block current connect network and add to blocklist
      */
     void blockNetwork(BlockingOption option);
+
+    /** Query the current signal poll results immediately. */
+    void querySignalPoll(@NonNull ISignalPollCallback callback);
+
+    /** Query packet transmission counters immediately. */
+    void queryTxPacketCounters(@NonNull ITxPacketCountersCallback callback);
+
+    /** Query the Wi-Fi physical layer capabilities of the device. */
+    void queryDeviceWiphyCapabilities(@NonNull IDeviceWiphyCapabilitiesCallback callback);
 }

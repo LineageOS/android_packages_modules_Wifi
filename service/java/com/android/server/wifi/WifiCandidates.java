@@ -18,6 +18,8 @@ package com.android.server.wifi;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.app.admin.DevicePolicyManager;
+import android.app.admin.policy.DeviceConnectivityManagement.Wifi;
 import android.content.Context;
 import android.net.MacAddress;
 import android.net.wifi.ScanResult;
@@ -29,6 +31,7 @@ import android.util.Log;
 
 import com.android.internal.util.Preconditions;
 import com.android.server.wifi.proto.WifiScoreCardProto;
+import com.android.wifi.flags.Flags;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -220,6 +223,11 @@ public class WifiCandidates {
          * @return true or false.
          */
         boolean isIpProvisioningTimedOut();
+
+        /**
+         * Returns true if the candidate is managed by the admin.
+         */
+        boolean isManaged();
     }
 
     /**
@@ -254,6 +262,7 @@ public class WifiCandidates {
         private final MacAddress mApMldMacAddress;
         private final boolean mIpProvisioningTimedOut;
         private final boolean mIsPrivateConfig;
+        private final boolean mIsManaged;
 
         CandidateImpl(Key key, WifiConfiguration config,
                 WifiScoreCard.PerBssid perBssid,
@@ -298,6 +307,7 @@ public class WifiCandidates {
             this.mApMldMacAddress = apMldMacAddress;
             this.mIpProvisioningTimedOut = config.isIpProvisioningTimedOut();
             this.mIsPrivateConfig = !config.shared;
+            this.mIsManaged = Flags.managedWifiForMum() && config.isManaged();
         }
 
         @Override
@@ -450,6 +460,11 @@ public class WifiCandidates {
             return mIsPrivateConfig;
         }
 
+        @Override
+        public boolean isManaged() {
+            return mIsManaged;
+        }
+
         /**
          * Accesses statistical information from the score card
          */
@@ -487,6 +502,7 @@ public class WifiCandidates {
                     + (isEphemeral() ? "ephemeral" : "saved") + ", "
                     + (isTrusted() ? "trusted, " : "")
                     + (isRestricted() ? "restricted, " : "")
+                    + (isManaged() ? "managed, " : "")
                     + (isOemPaid() ? "oemPaid, " : "")
                     + (isOemPrivate() ? "oemPrivate, " : "")
                     + (isCarrierOrPrivileged() ? "priv, " : "")
@@ -817,6 +833,53 @@ public class WifiCandidates {
     public List<Candidate> getCandidates() {
         return mCandidates.entrySet().stream().map(entry -> entry.getValue())
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * Returns the filtered list of candidates based on the admin's network selection policy.
+     *
+     * If the policy is to use only managed candidates, or if it is to prefer managed candidates
+     * and at least one is available, this method returns the managed candidates. Otherwise,
+     * it falls back to returning all available candidates.
+     *
+     * @param policy The network selection policy from {@link DevicePolicyManager}.
+     * @return A list of candidates filtered according to the policy.
+     */
+    public List<Candidate> getManagedCandidatesOrAllCandidates(int policy) {
+        List<Candidate> allCandidates = new ArrayList<>();
+        List<Candidate> managedCandidates = new ArrayList<>();
+        for (Candidate candidate : mCandidates.values()) {
+            allCandidates.add(candidate);
+            if (candidate.isManaged()) {
+                managedCandidates.add(candidate);
+            }
+        }
+
+        switch (policy) {
+            case Wifi.WIFI_NETWORK_SELECTION_MANAGED_ONLY:
+                return managedCandidates;
+            case Wifi.WIFI_NETWORK_SELECTION_MANAGED_WHEN_AVAILABLE:
+                if (!managedCandidates.isEmpty()) {
+                    return managedCandidates;
+                }
+                // Fall through, return all candidates if no managed networks available.
+            default:
+                return allCandidates;
+        }
+    }
+
+    /**
+     * Return the networkId of the currently connected candidate, or
+     * WifiConfiguration.INVALID_NETWORK_ID if not connected.
+     */
+    public int getConnectedNetworkId() {
+        for (Map.Entry<Key, Candidate> entry : mCandidates.entrySet()) {
+            Candidate candidate = entry.getValue();
+            if (candidate.isCurrentNetwork()) {
+                return candidate.getNetworkConfigId();
+            }
+        }
+        return WifiConfiguration.INVALID_NETWORK_ID;
     }
 
     /**

@@ -58,7 +58,6 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 
-
 /**
  * Unit test harness for PairingConfigManager.
  */
@@ -124,7 +123,8 @@ public class PairingConfigManagerTest extends WifiBaseTest {
         String peerAlias = mPairingConfigManager.getPairedDeviceAlias(mPackageName, mNouce, peerTag,
                 mac);
         assertEquals(mAlias, peerAlias);
-        assertEquals(pairingInfo, mPairingConfigManager.getSecurityInfoPairedDevice(peerAlias));
+        assertEquals(pairingInfo, mPairingConfigManager.getSecurityInfoPairedDevice(
+                mPackageName, peerAlias));
         mPairingConfigManager.removePairedDevice(mPackageName, mAlias);
         assertNull(mPairingConfigManager.getPairedDeviceAlias(mPackageName, mNouce, peerTag,
                 mac));
@@ -133,6 +133,76 @@ public class PairingConfigManagerTest extends WifiBaseTest {
         } else {
             verify(mWifiConfigManager, never()).saveToStore();
         }
+    }
+
+    @Test
+    public void testPackageIsolation() {
+        byte[] localNik = mPairingConfigManager.getNikForCallingPackage(mPackageName);
+        byte[] peerNik = mPairingConfigManager.getNikForCallingPackage(mPackageName1);
+        PairingConfigManager.PairingSecurityAssociationInfo pairingInfo =
+                new PairingConfigManager.PairingSecurityAssociationInfo(peerNik, localNik,
+                        new byte[16], WifiAwareStateManager.NAN_PAIRING_AKM_PASN,
+                        Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128);
+
+        mPairingConfigManager.addPairedDeviceSecurityAssociation(mPackageName, mAlias, pairingInfo);
+        mPairingConfigManager.removePairedDevice(mPackageName1, mAlias);
+
+        byte[] mac = MacAddress.fromString(mMac).toByteArray();
+        byte[] peerTag = generateTag(peerNik, mNouce, mac);
+        String peerAlias = mPairingConfigManager.getPairedDeviceAlias(
+                mPackageName, mNouce, peerTag, mac);
+        assertEquals(mAlias, peerAlias);
+        assertEquals(pairingInfo, mPairingConfigManager.getSecurityInfoPairedDevice(
+                mPackageName, mAlias));
+
+        PairingConfigManager.PairingSecurityAssociationInfo maliciousInfo =
+                new PairingConfigManager.PairingSecurityAssociationInfo(localNik, peerNik,
+                        new byte[16], WifiAwareStateManager.NAN_PAIRING_AKM_PASN,
+                        Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128);
+        mPairingConfigManager.addPairedDeviceSecurityAssociation(
+                mPackageName1, mAlias, maliciousInfo);
+
+        assertEquals(pairingInfo, mPairingConfigManager.getSecurityInfoPairedDevice(
+                mPackageName, mAlias));
+        assertEquals(maliciousInfo, mPairingConfigManager.getSecurityInfoPairedDevice(
+                mPackageName1, mAlias));
+    }
+
+    @Test
+    public void testLegacyKeyMigration() {
+        byte[] nik = "legacy_nik".getBytes();
+        PairingConfigManager.PairingSecurityAssociationInfo pairingInfo =
+                new PairingConfigManager.PairingSecurityAssociationInfo(nik, nik,
+                        new byte[16], WifiAwareStateManager.NAN_PAIRING_AKM_PASN,
+                        Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128);
+
+        Map<String, Set<String>> perAppAliasMap = new HashMap<>();
+        Set<String> aliasSet = new HashSet<>();
+        aliasSet.add(mAlias);
+        perAppAliasMap.put(mPackageName, aliasSet);
+
+        Map<String, byte[]> legacyNikMap = new HashMap<>();
+        legacyNikMap.put(mAlias, nik);
+
+        Map<String, PairingConfigManager.PairingSecurityAssociationInfo> legacySecurityMap =
+                new HashMap<>();
+        legacySecurityMap.put(mAlias, pairingInfo);
+
+        mPairingConfigManager.setPerAppPairedAliasMap(perAppAliasMap);
+        mPairingConfigManager.setAliasToNikMap(legacyNikMap);
+        mPairingConfigManager.setAliasToSecurityInfoMap(legacySecurityMap);
+
+        Map<String, byte[]> migratedNikMap = mPairingConfigManager.getAliasToNikMap();
+        assertTrue(migratedNikMap.containsKey(mPackageName + ":" + mAlias));
+        assertFalse(migratedNikMap.containsKey(mAlias));
+
+        Map<String, PairingConfigManager.PairingSecurityAssociationInfo> migratedSecurityMap =
+                mPairingConfigManager.getAliasToSecurityInfoMap();
+        assertTrue(migratedSecurityMap.containsKey(mPackageName + ":" + mAlias));
+        assertFalse(migratedSecurityMap.containsKey(mAlias));
+
+        assertEquals(pairingInfo, mPairingConfigManager.getSecurityInfoPairedDevice(
+                mPackageName, mAlias));
     }
 
     /**
@@ -195,7 +265,7 @@ public class PairingConfigManagerTest extends WifiBaseTest {
         perAppAliasMap.put(mPackageName, aliasSet);
 
         Map<String, byte[]> aliasToNikMap = new HashMap<>();
-        aliasToNikMap.put(mAlias, nik);
+        aliasToNikMap.put(mPackageName + ":" + mAlias, nik);
 
         PairingConfigManager.PairingSecurityAssociationInfo pairingInfo =
                 new PairingConfigManager.PairingSecurityAssociationInfo(nik, nik,
@@ -203,7 +273,7 @@ public class PairingConfigManagerTest extends WifiBaseTest {
                         Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128);
         Map<String, PairingConfigManager.PairingSecurityAssociationInfo>
                 securityAssociationInfoMap = new HashMap<>();
-        securityAssociationInfoMap.put(mAlias, pairingInfo);
+        securityAssociationInfoMap.put(mPackageName + ":" + mAlias, pairingInfo);
 
         mPairingConfigManager.setPackageNameToNikMap(nikMap);
         mPairingConfigManager.setPerAppPairedAliasMap(perAppAliasMap);
@@ -241,5 +311,53 @@ public class PairingConfigManagerTest extends WifiBaseTest {
         } catch (NoSuchAlgorithmException | InvalidKeyException | IllegalStateException e) {
             return null;
         }
+    }
+
+    /**
+     * Test privileged paired devices methods
+     */
+    @Test
+    public void testPrivilegedDeviceManagement() {
+        byte[] localNik = mPairingConfigManager.getNikForCallingPackage(mPackageName);
+        byte[] peerNik = mPairingConfigManager.getNikForCallingPackage(mPackageName1);
+        PairingConfigManager.PairingSecurityAssociationInfo pairingInfo =
+                new PairingConfigManager.PairingSecurityAssociationInfo(peerNik, localNik,
+                        new byte[16], WifiAwareStateManager.NAN_PAIRING_AKM_PASN,
+                        Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128);
+        mPairingConfigManager.addPairedDeviceSecurityAssociation(mPackageName, mAlias, pairingInfo);
+
+        // 1. Get all paired devices privileged
+        Map<String, List<String>> allDevices = mPairingConfigManager
+                .getAllPairedDevicesPrivileged();
+        assertEquals(1, allDevices.size());
+        assertTrue(allDevices.containsKey(mPackageName));
+        assertEquals(mAlias, allDevices.get(mPackageName).get(0));
+
+        // 2. Remove paired device privileged for a specific package name with NULL alias
+        // (removes all)
+        assertEquals(1, mPairingConfigManager.removePairedDevicePrivileged(mPackageName, null));
+        assertTrue(mPairingConfigManager.getAllPairedDevices(mPackageName).isEmpty());
+        assertTrue(mPairingConfigManager.getAllPairedDevicesPrivileged().isEmpty());
+
+        // 3. Re-add and remove paired device privileged with a non-null alias
+        mPairingConfigManager.addPairedDeviceSecurityAssociation(mPackageName, mAlias, pairingInfo);
+        assertEquals(1, mPairingConfigManager.removePairedDevicePrivileged(mPackageName, mAlias));
+        assertTrue(mPairingConfigManager.getAllPairedDevices(mPackageName).isEmpty());
+    }
+
+    @Test
+    public void testRemovePairedDevicePrivileged_NonExistentPackageNoOp() {
+        // Verify safe no-op execution when removing a non-existent package with null alias
+        assertEquals(0, mPairingConfigManager.removePairedDevicePrivileged(
+                "com.nonexistent.package", null));
+        assertTrue(mPairingConfigManager.getAllPairedDevicesPrivileged().isEmpty());
+    }
+
+    @Test
+    public void testRemovePairedDevicePrivileged_NonExistentAliasNoOp() {
+        // Verify safe no-op execution when removing a non-existent alias
+        assertEquals(0, mPairingConfigManager.removePairedDevicePrivileged(
+                "com.nonexistent.package", "nonexistentAlias"));
+        assertTrue(mPairingConfigManager.getAllPairedDevicesPrivileged().isEmpty());
     }
 }

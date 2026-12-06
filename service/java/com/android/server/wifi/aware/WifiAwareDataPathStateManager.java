@@ -254,7 +254,7 @@ public class WifiAwareDataPathStateManager {
             return;
         }
 
-        for (int i = 0; i < mMgr.getCapabilities().maxNdiInterfaces; ++i) {
+        for (int i = 0; i < mMgr.getCapabilities().getNDILimit(); ++i) {
             String name = AWARE_INTERFACE_PREFIX + i;
             if (mInterfaces.contains(name)) {
                 Log.e(TAG, "createAllInterfaces(): interface already up, " + name
@@ -281,7 +281,7 @@ public class WifiAwareDataPathStateManager {
             return;
         }
 
-        for (int i = 0; i < mMgr.getCapabilities().maxNdiInterfaces; ++i) {
+        for (int i = 0; i < mMgr.getCapabilities().getNDILimit(); ++i) {
             String name = AWARE_INTERFACE_PREFIX + i;
             mMgr.deleteDataPathInterface(name);
         }
@@ -471,7 +471,7 @@ public class WifiAwareDataPathStateManager {
              * - The request must be pending (i.e. we could have completed requests for the same
              *   parameters)
              */
-            if (requestInfo.pubSubId != 0 && requestInfo.pubSubId != pubSubId) {
+            if (requestInfo.pubSubId != pubSubId) {
                 continue;
             }
 
@@ -1078,9 +1078,11 @@ public class WifiAwareDataPathStateManager {
                 return false;
             }
 
-            if (getNumOfNdps() >= mMgr.getCapabilities().getMaxNdpSessions()) {
+            if (!mContext.getResources().getBoolean(
+                    R.bool.config_wifiAwareAllowNdpCreationExceedMaxLimit)
+                    && getNumOfNdps() >= mMgr.getCapabilities().getMaxNdpSessions()) {
                 Log.w(TAG, "WifiAwareNetworkFactory.acceptRequest: request=" + request
-                        + "no more NDP available");
+                        + " no more NDP available");
                 releaseRequestAsUnfulfillableByAnyFactory(request);
                 return false;
             }
@@ -1526,9 +1528,12 @@ public class WifiAwareDataPathStateManager {
             // 2. connectivity service does not allow (WTF) updates with reduced capabilities
         }
 
-        private NetworkCapabilities getNetworkCapabilities() {
+        @VisibleForTesting
+        NetworkCapabilities getNetworkCapabilities() {
             final NetworkCapabilities.Builder builder =
                     new NetworkCapabilities.Builder(sNetworkCapabilitiesFilter);
+            builder.setRequestorUid(uid);
+            builder.setRequestorPackageName(packageName);
             builder.setNetworkSpecifier(new WifiAwareAgentNetworkSpecifier(
                     equivalentRequests.stream()
                             .map(NetworkRequest::getNetworkSpecifier)
@@ -1554,7 +1559,8 @@ public class WifiAwareDataPathStateManager {
         CanonicalConnectionInfo getCanonicalDescriptor() {
             return new CanonicalConnectionInfo(specifiedPeerDiscoveryMac,
                     networkSpecifier.sessionId,
-                    networkSpecifier.getWifiAwareDataPathSecurityConfig());
+                    networkSpecifier.getWifiAwareDataPathSecurityConfig(),
+                    uid);
         }
 
         static AwareNetworkRequestInformation processNetworkSpecifier(NetworkRequest request,
@@ -1658,8 +1664,8 @@ public class WifiAwareDataPathStateManager {
                     return null;
                 }
 
+                pubSubId = session.getPubSubId();
                 if (ns.type == WifiAwareNetworkSpecifier.NETWORK_SPECIFIER_TYPE_IB) {
-                    pubSubId = session.getPubSubId();
                     WifiAwareDiscoverySessionState.PeerInfo peerInfo = session.getPeerInfo(
                             ns.peerId);
                     if (peerInfo == null) {
@@ -1681,6 +1687,12 @@ public class WifiAwareDataPathStateManager {
                                 + " -- invalid peer MAC address -- e=" + e);
                         return null;
                     }
+                }
+            } else {
+                if (ns.sessionId != 0) {
+                    Log.e(TAG, "processNetworkSpecifier: networkSpecifier=" + ns
+                            + " -- OOB specifier must have sessionId == 0");
+                    return null;
                 }
             }
 
@@ -1747,22 +1759,23 @@ public class WifiAwareDataPathStateManager {
      */
     static class CanonicalConnectionInfo {
         CanonicalConnectionInfo(byte[] peerDiscoveryMac, int sessionId,
-                WifiAwareDataPathSecurityConfig securityConfig) {
+                WifiAwareDataPathSecurityConfig securityConfig, int uid) {
             this.peerDiscoveryMac = peerDiscoveryMac;
             this.sessionId = sessionId;
             this.securityConfig = securityConfig;
+            this.uid = uid;
         }
 
         public final byte[] peerDiscoveryMac;
-
-
         public final int sessionId;
         public final WifiAwareDataPathSecurityConfig securityConfig;
+        public final int uid;
 
         public boolean matches(CanonicalConnectionInfo other) {
-            return Arrays.equals(peerDiscoveryMac, other.peerDiscoveryMac)
+            return uid == other.uid
+                    && Arrays.equals(peerDiscoveryMac, other.peerDiscoveryMac)
                     && Objects.equals(securityConfig, other.securityConfig)
-                    && (securityConfig == null || sessionId == other.sessionId);
+                    && sessionId == other.sessionId;
         }
 
         @Override
@@ -1771,7 +1784,8 @@ public class WifiAwareDataPathStateManager {
             sb.append("peerDiscoveryMac=").append(peerDiscoveryMac == null ? ""
                     : String.valueOf(HexEncoding.encode(peerDiscoveryMac)))
                     .append(", security=").append(securityConfig == null ? "" : securityConfig)
-                    .append(", sessionId=").append(sessionId).append("]");
+                    .append(", sessionId=").append(sessionId)
+                    .append(", uid=").append(uid).append("]");
             return sb.toString();
         }
     }

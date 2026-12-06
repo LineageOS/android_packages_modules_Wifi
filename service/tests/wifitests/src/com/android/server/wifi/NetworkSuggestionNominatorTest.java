@@ -25,7 +25,6 @@ import static com.android.server.wifi.WifiConfigurationTestUtil.generateWifiConf
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assume.assumeTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
@@ -47,6 +46,7 @@ import android.net.wifi.WifiEnterpriseConfig;
 import android.net.wifi.WifiNetworkSuggestion;
 import android.net.wifi.WifiSsid;
 import android.net.wifi.util.Environment;
+import android.os.ParcelUuid;
 import android.os.Process;
 import android.telephony.SubscriptionManager;
 import android.util.LocalLog;
@@ -884,6 +884,149 @@ public class NetworkSuggestionNominatorTest extends WifiBaseTest {
                 });
         assertEquals(1, connectableNetworks.size());
         validateConnectableNetworks(connectableNetworks, new String[] {scanSsids[0]});
+        verify(mWifiMetrics, never())
+                .incrementNetworkSuggestionMoreThanOneSuggestionForSingleScanResult();
+    }
+
+    /**
+     * Ensure that we do nominate a matching passpoint network suggestion with backwards
+     * compatibility fallback (suggestion subscriptionId is INVALID_SUBSCRIPTION_ID, active
+     * config subscriptionId is 1).
+     * Expected connectable Networks: {suggestionSsids[0]}
+     */
+    @Test
+    public void testSuggestionPasspointNetworkCandidatesMatchesFallback() {
+        String[] scanSsids = {"test1", "test2"};
+        String[] bssids = {"6c:f3:7f:ae:8c:f3", "6c:f3:7f:ae:8c:f4"};
+        int[] freqs = {2470, 2437};
+        String[] caps = {"[WPA2-EAP/SHA1-CCMP][ESS]", "[WPA2-EAP/SHA1-CCMP][ESS]"};
+        int[] levels = {-67, -76};
+        String[] suggestionSsids = {"\"" + scanSsids[0] + "\""};
+        int[] securities = {SECURITY_PSK};
+        boolean[] appInteractions = {true};
+        boolean[] meteredness = {true};
+        int[] priorities = {-1};
+        int[] uids = {TEST_UID};
+        String[] packageNames = {TEST_PACKAGE};
+        boolean[] autojoin = {true};
+        boolean[] shareWithUser = {true};
+        int[] priorityGroup = {0};
+
+        ScanDetail[] scanDetails =
+                buildScanDetails(scanSsids, bssids, freqs, caps, levels, mClock);
+        ExtendedWifiNetworkSuggestion[] suggestions = buildNetworkSuggestions(suggestionSsids,
+                securities, appInteractions, meteredness, priorities, uids, packageNames,
+                autojoin, shareWithUser, priorityGroup);
+        HashSet<ExtendedWifiNetworkSuggestion> matchedExtSuggestions = new HashSet<>();
+        matchedExtSuggestions.add(suggestions[0]);
+        List<Pair<ScanDetail, WifiConfiguration>> passpointCandidates = new ArrayList<>();
+
+        int activeSubId = 1;
+        String homeSpAndCredentialIdPart = "HomeSpCredentialUniqueId";
+        String suggestionUniqueId = TEST_FQDN + "_" + SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                + "_" + homeSpAndCredentialIdPart;
+        String activeUniqueId = TEST_FQDN + "_" + activeSubId + "_" + homeSpAndCredentialIdPart;
+
+        suggestions[0].wns.wifiConfiguration.FQDN = TEST_FQDN;
+        suggestions[0].wns.wifiConfiguration.subscriptionId =
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+        suggestions[0].wns.wifiConfiguration.setPasspointUniqueId(suggestionUniqueId);
+
+        WifiConfiguration activeConfig =
+                suggestions[0].createInternalWifiConfiguration(mWifiCarrierInfoManager);
+        activeConfig.subscriptionId = activeSubId;
+        activeConfig.setPasspointUniqueId(activeUniqueId);
+
+        passpointCandidates.add(Pair.create(scanDetails[0], activeConfig));
+
+        when(mWifiNetworkSuggestionsManager.getNetworkSuggestionsForFqdn(TEST_FQDN))
+                .thenReturn(matchedExtSuggestions);
+        List<Pair<ScanDetail, WifiConfiguration>> connectableNetworks = new ArrayList<>();
+        mNetworkSuggestionNominator.nominateNetworks(
+                Arrays.asList(scanDetails), passpointCandidates, false, false, false,
+                Collections.emptySet(),
+                (ScanDetail scanDetail, WifiConfiguration configuration) -> {
+                    connectableNetworks.add(Pair.create(scanDetail, configuration));
+                });
+        assertEquals(1, connectableNetworks.size());
+        validateConnectableNetworks(connectableNetworks, new String[] {scanSsids[0]});
+        verify(mWifiMetrics, never())
+                .incrementNetworkSuggestionMoreThanOneSuggestionForSingleScanResult();
+    }
+
+    /**
+     * Ensure that we don't nominate a passpoint network suggestion with backwards
+     * compatibility fallback if the suggestion and the active config have different
+     * subscription groups.
+     * Expected connectable Networks: {}
+     */
+    @Test
+    public void testSuggestionPasspointNetworkCandidatesFallbackNoMatch_differentSubscriptionGroup()
+    {
+        String[] scanSsids = {"test1"};
+        String[] bssids = {"6c:f3:7f:ae:8c:f3"};
+        int[] freqs = {2470};
+        String[] caps = {"[WPA2-EAP/SHA1-CCMP][ESS]"};
+        int[] levels = {-67};
+        String[] suggestionSsids = {"\"" + scanSsids[0] + "\""};
+        int[] securities = {SECURITY_PSK};
+        boolean[] appInteractions = {true};
+        boolean[] meteredness = {true};
+        int[] priorities = {-1};
+        int[] uids = {TEST_UID};
+        String[] packageNames = {TEST_PACKAGE};
+        boolean[] autojoin = {true};
+        boolean[] shareWithUser = {true};
+        int[] priorityGroup = {0};
+
+        ScanDetail[] scanDetails =
+                buildScanDetails(scanSsids, bssids, freqs, caps, levels, mClock);
+        ExtendedWifiNetworkSuggestion[] suggestions = buildNetworkSuggestions(suggestionSsids,
+                securities, appInteractions, meteredness, priorities, uids, packageNames,
+                autojoin, shareWithUser, priorityGroup);
+        HashSet<ExtendedWifiNetworkSuggestion> matchedExtSuggestions = new HashSet<>();
+        matchedExtSuggestions.add(suggestions[0]);
+        List<Pair<ScanDetail, WifiConfiguration>> passpointCandidates = new ArrayList<>();
+
+        int activeSubId = 1;
+        String homeSpAndCredentialIdPart = "HomeSpCredentialUniqueId";
+        String suggestionUniqueId = TEST_FQDN + "_" + SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                + "_" + homeSpAndCredentialIdPart;
+        String activeUniqueId = TEST_FQDN + "_" + activeSubId + "_" + homeSpAndCredentialIdPart;
+
+        suggestions[0].wns.wifiConfiguration.FQDN = TEST_FQDN;
+        suggestions[0].wns.wifiConfiguration.subscriptionId =
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+        suggestions[0].wns.wifiConfiguration.setPasspointUniqueId(suggestionUniqueId);
+
+        // Assign a specific subscription group to the suggestion
+        ParcelUuid suggestionSubGroup =
+                ParcelUuid.fromString("00000000-0000-0000-0000-000000000001");
+        suggestions[0].wns.wifiConfiguration.setSubscriptionGroup(suggestionSubGroup);
+
+        WifiConfiguration activeConfig =
+                suggestions[0].createInternalWifiConfiguration(mWifiCarrierInfoManager);
+        activeConfig.subscriptionId = activeSubId;
+        activeConfig.setPasspointUniqueId(activeUniqueId);
+
+        // Assign a DIFFERENT subscription group to the active config
+        ParcelUuid activeSubGroup = ParcelUuid.fromString("00000000-0000-0000-0000-000000000002");
+        activeConfig.setSubscriptionGroup(activeSubGroup);
+
+        passpointCandidates.add(Pair.create(scanDetails[0], activeConfig));
+
+        when(mWifiNetworkSuggestionsManager.getNetworkSuggestionsForFqdn(TEST_FQDN))
+                .thenReturn(matchedExtSuggestions);
+        List<Pair<ScanDetail, WifiConfiguration>> connectableNetworks = new ArrayList<>();
+        mNetworkSuggestionNominator.nominateNetworks(
+                Arrays.asList(scanDetails), passpointCandidates, false, false, false,
+                Collections.emptySet(),
+                (ScanDetail scanDetail, WifiConfiguration configuration) -> {
+                    connectableNetworks.add(Pair.create(scanDetail, configuration));
+                });
+
+        // Verify that no networks were nominated due to the subscription group mismatch
+        assertTrue(connectableNetworks.isEmpty());
         verify(mWifiMetrics, never())
                 .incrementNetworkSuggestionMoreThanOneSuggestionForSingleScanResult();
     }
@@ -2066,77 +2209,5 @@ public class NetworkSuggestionNominatorTest extends WifiBaseTest {
         }
         // Verify actual matches the expected.
         assertTrue(actualSsids.containsAll(Arrays.asList(expectedSsids)));
-    }
-
-
-    /**
-     * Verifies that auto-join for network suggestions is correctly handled based on the
-     * isAutoJoinInAdvancedProtectionModeEnabled flag when AAPM is active.
-     * 1. If AAPM is off, auto-join should be allowed regardless of the flag.
-     * 2. If AAPM is on and the flag is false, auto-join should be disallowed.
-     * 3. If AAPM is on and the flag is true, auto-join should be allowed.
-     */
-    @Test
-    public void testAapmModeAndAllowedAutoJoinInAdvancedProtection() {
-        assumeTrue(Environment.isSdkAtLeastC());
-        when(Flags.disableInsecureWifiAutojoinWhenAapmOn()).thenReturn(true);
-        String[] scanSsids = {"test1"};
-        String[] bssids = {"6c:f3:7f:ae:8c:f3"};
-        int[] freqs = {2470};
-        String[] caps = {"[ESS]"};
-        int[] levels = {-67};
-        String[] suggestionSsids = {"\"" + scanSsids[0] + "\""};
-        int[] securities = {SECURITY_PSK};
-        boolean[] appInteractions = {true};
-        boolean[] meteredness = {true};
-        int[] priorities = {-1};
-        int[] uids = {TEST_UID};
-        String[] packageNames = {TEST_PACKAGE};
-        boolean[] autojoin = {true};
-        boolean[] shareWithUser = {true};
-        int[] priorityGroup = {0};
-
-        ScanDetail[] scanDetails =
-                buildScanDetails(scanSsids, bssids, freqs, caps, levels, mClock);
-        ExtendedWifiNetworkSuggestion[] suggestions = buildNetworkSuggestions(suggestionSsids,
-                securities, appInteractions, meteredness, priorities, uids,
-                packageNames, autojoin, shareWithUser, priorityGroup);
-        linkScanDetailsWithNetworkSuggestions(scanDetails, suggestions);
-        suggestions[0].wns.wifiConfiguration.setAutoJoinInAdvancedProtectionModeEnabled(false);
-        setupAddToWifiConfigManager(suggestions[0]);
-
-        List<Pair<ScanDetail, WifiConfiguration>> connectableNetworks = new ArrayList<>();
-
-        // Test auto-join is allowed when AAPM is off.
-        when(mWifiDeviceStateChangeManager.isAapmEnabled()).thenReturn(false);
-        mNetworkSuggestionNominator.nominateNetworks(
-                Arrays.asList(scanDetails), mPasspointCandidates, false, false, false,
-                Collections.emptySet(),
-                (ScanDetail scanDetail, WifiConfiguration configuration) -> {
-                    connectableNetworks.add(Pair.create(scanDetail, configuration));
-                });
-        validateConnectableNetworks(connectableNetworks, scanSsids[0]);
-        connectableNetworks.clear();
-
-        // Test auto-join is not allowed when AAPM is on and auto-join is disallowed.
-        when(mWifiDeviceStateChangeManager.isAapmEnabled()).thenReturn(true);
-        mNetworkSuggestionNominator.nominateNetworks(
-                Arrays.asList(scanDetails), mPasspointCandidates, false, false, false,
-                Collections.emptySet(),
-                (ScanDetail scanDetail, WifiConfiguration configuration) -> {
-                    connectableNetworks.add(Pair.create(scanDetail, configuration));
-                });
-        assertTrue(connectableNetworks.isEmpty());
-
-        // Test auto-join is allowed when AAPM is on and auto-join is allowed.
-        suggestions[0].wns.wifiConfiguration.setAutoJoinInAdvancedProtectionModeEnabled(true);
-        setupAddToWifiConfigManager(suggestions[0]);
-        mNetworkSuggestionNominator.nominateNetworks(
-                Arrays.asList(scanDetails), mPasspointCandidates, false, false, false,
-                Collections.emptySet(),
-                (ScanDetail scanDetail, WifiConfiguration configuration) -> {
-                    connectableNetworks.add(Pair.create(scanDetail, configuration));
-                });
-        validateConnectableNetworks(connectableNetworks, scanSsids[0]);
     }
 }

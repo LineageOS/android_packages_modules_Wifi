@@ -15,14 +15,13 @@
  */
 package android.net.wifi;
 
-import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntRange;
 import android.os.Parcel;
 import android.os.Parcelable;
 
 import androidx.annotation.NonNull;
 
-import com.android.wifi.flags.Flags;
 
 import java.util.Objects;
 
@@ -30,22 +29,17 @@ import java.util.Objects;
  * Options for blocking a network through
  * {@link WifiManager#disallowCurrentSuggestedNetwork(BlockingOption)}
  */
-@FlaggedApi(Flags.FLAG_BSSID_BLOCKLIST_FOR_SUGGESTION)
 public final class BlockingOption implements Parcelable {
     private final int mDisableTime;
     private final boolean mBSSIDOnly;
 
-    /**
-     * @hide
-     */
+    @Hide
     public BlockingOption(int disableTime, boolean bssidOnly) {
         mDisableTime = disableTime;
         mBSSIDOnly = bssidOnly;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public BlockingOption(Parcel in) {
         mDisableTime = in.readInt();
         mBSSIDOnly = in.readBoolean();
@@ -71,7 +65,6 @@ public final class BlockingOption implements Parcelable {
     /**
      * Builder used to create {@link BlockingOption} objects.
      */
-    @FlaggedApi(Flags.FLAG_BSSID_BLOCKLIST_FOR_SUGGESTION)
     public static final class Builder {
         private int mDisableTime;
         private boolean mBSSIDOnly;

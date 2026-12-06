@@ -16,12 +16,14 @@
 
 package android.net.wifi.aware;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.net.NetworkCapabilities;
 import android.net.TransportInfo;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.util.Log;
 
 import java.net.Inet6Address;
 import java.net.NetworkInterface;
@@ -50,12 +52,14 @@ import java.util.Objects;
  * Note: these are the peer's IPv6 and port information - not the local device's!
  */
 public final class WifiAwareNetworkInfo implements TransportInfo, Parcelable {
+    private static final String TAG = "WifiAwareNetworkInfo";
+
     private final Inet6Address mIpv6Addr;
     private final int mPort;
     private final int mTransportProtocol;
     private final List<WifiAwareChannelInfo> mChannelInfos;
 
-    /** @hide */
+    @Hide
     public WifiAwareNetworkInfo() {
         mIpv6Addr = null;
         mPort = 0; // a value of 0 is considered invalid
@@ -63,7 +67,7 @@ public final class WifiAwareNetworkInfo implements TransportInfo, Parcelable {
         mChannelInfos = Collections.emptyList();
     }
 
-    /** @hide */
+    @Hide
     public WifiAwareNetworkInfo(Inet6Address ipv6Addr) {
         mIpv6Addr = ipv6Addr;
         mPort = 0; // a value of 0 is considered invalid
@@ -71,7 +75,7 @@ public final class WifiAwareNetworkInfo implements TransportInfo, Parcelable {
         mChannelInfos = Collections.emptyList();
     }
 
-    /** @hide */
+    @Hide
     public WifiAwareNetworkInfo(Inet6Address ipv6Addr, int port, int transportProtocol,
             List<WifiAwareChannelInfo> channelInfos) {
         mIpv6Addr = ipv6Addr;
@@ -169,12 +173,12 @@ public final class WifiAwareNetworkInfo implements TransportInfo, Parcelable {
                             try {
                                 ni = NetworkInterface.getByName(interfaceName);
                             } catch (SocketException e) {
-                                e.printStackTrace();
+                                Log.e(TAG, "Failed to get NetworkInterface by name", e);
                             }
                         }
                         ipv6Addr = Inet6Address.getByAddress(null, addr, ni);
                     } catch (UnknownHostException e) {
-                        e.printStackTrace();
+                        Log.e(TAG, "Failed to get Inet6Address by address", e);
                         return new WifiAwareNetworkInfo();
                     }
                     return new WifiAwareNetworkInfo(ipv6Addr, port, transportProtocol,
@@ -199,7 +203,6 @@ public final class WifiAwareNetworkInfo implements TransportInfo, Parcelable {
                 .toString();
     }
 
-    /** @hide */
     @Override
     public boolean equals(Object obj) {
         if (this == obj) {
@@ -216,7 +219,6 @@ public final class WifiAwareNetworkInfo implements TransportInfo, Parcelable {
                 && mChannelInfos.equals(lhs.mChannelInfos);
     }
 
-    /** @hide */
     @Override
     public int hashCode() {
         return Objects.hash(mIpv6Addr, mPort, mTransportProtocol, mChannelInfos);

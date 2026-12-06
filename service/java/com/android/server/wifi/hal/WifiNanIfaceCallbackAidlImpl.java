@@ -70,6 +70,7 @@ import android.util.Log;
 
 import com.android.modules.utils.build.SdkLevel;
 import com.android.server.wifi.aware.Capabilities;
+import com.android.server.wifi.aware.WifiAwareNativeApi;
 import com.android.server.wifi.aware.PairingConfigManager.PairingSecurityAssociationInfo;
 import com.android.server.wifi.hal.WifiNanIface.NanClusterEventType;
 import com.android.server.wifi.hal.WifiNanIface.NanRangingIndication;
@@ -338,7 +339,7 @@ public class WifiNanIfaceCallbackAidlImpl extends IWifiNanIfaceEventCallback.Stu
             Log.v(TAG, "notifyRangingResults: number of ranging results: " + numResults
                     + ", session_id=" + sessionId);
         }
-        ArrayList<RangingResult> rangingResults = convertToFrameworkRangingResults(results);
+        List<RangingResult> rangingResults = convertToFrameworkRangingResults(results);
         mWifiNanIface.getFrameworkCallback().notifyRangingResults(rangingResults, sessionId);
     }
 
@@ -426,7 +427,7 @@ public class WifiNanIfaceCallbackAidlImpl extends IWifiNanIfaceEventCallback.Stu
         byte[] serviceSpecificInfo = event.serviceSpecificInfo;
         boolean isExtendedServiceSpecificInfo = false;
         if (serviceSpecificInfo == null || serviceSpecificInfo.length == 0) {
-            serviceSpecificInfo = event.extendedServiceSpecificInfo;
+            serviceSpecificInfo = removeSdeaHeaderIfExists(event.extendedServiceSpecificInfo);
             isExtendedServiceSpecificInfo = true;
         }
         List<OuiKeyedData> vendorData = null;
@@ -544,7 +545,7 @@ public class WifiNanIfaceCallbackAidlImpl extends IWifiNanIfaceEventCallback.Stu
         byte[] serviceSpecificInfo = event.serviceSpecificInfo;
         boolean isExtendedServiceSpecificInfo = false;
         if (serviceSpecificInfo == null || serviceSpecificInfo.length == 0) {
-            serviceSpecificInfo = event.extendedServiceSpecificInfo;
+            serviceSpecificInfo = removeSdeaHeaderIfExists(event.extendedServiceSpecificInfo);
             isExtendedServiceSpecificInfo = true;
         }
 
@@ -599,7 +600,7 @@ public class WifiNanIfaceCallbackAidlImpl extends IWifiNanIfaceEventCallback.Stu
                     + event.ndpInstanceId + ", appInfo.size()=" + event.appInfo.length);
         }
         mWifiNanIface.getFrameworkCallback().eventDataPathRequest(event.discoverySessionId,
-                event.peerDiscMacAddr, event.ndpInstanceId, event.appInfo, null);
+                event.peerDiscMacAddr, event.ndpInstanceId, event.appInfo, null, null);
     }
 
     @Override
@@ -617,7 +618,7 @@ public class WifiNanIfaceCallbackAidlImpl extends IWifiNanIfaceEventCallback.Stu
         mWifiNanIface.getFrameworkCallback().eventDataPathConfirm(
                 WifiNanIface.NanStatusCode.fromAidl(event.status.status), event.ndpInstanceId,
                 event.dataPathSetupSuccess, event.peerNdiMacAddr, event.appInfo,
-                wifiAwareChannelInfos);
+                wifiAwareChannelInfos, null);
     }
 
     @Override
@@ -914,7 +915,7 @@ public class WifiNanIfaceCallbackAidlImpl extends IWifiNanIfaceEventCallback.Stu
         return true;
     }
 
-    private ArrayList<RangingResult> convertToFrameworkRangingResults(RttResult[] halResults) {
+    private List<RangingResult> convertToFrameworkRangingResults(RttResult[] halResults) {
         ArrayList<RangingResult> rangingResults = new ArrayList();
         for (RttResult rttResult : halResults) {
             if (rttResult == null) continue;
@@ -930,7 +931,9 @@ public class WifiNanIfaceCallbackAidlImpl extends IWifiNanIfaceEventCallback.Stu
                 responderLocation = null;
                 Log.e(TAG, "ResponderLocation: lci/lcr parser failed exception -- " + e);
             }
-            if (rttResult.successNumber <= 1 && rttResult.distanceSdInMm != 0) {
+            if (rttResult.successNumber <= 1 && rttResult.distanceSdInMm != 0
+                    && rttResult.type != RttType.TWO_SIDED_11AZ_NTB
+                    && rttResult.type != RttType.TWO_SIDED_11AZ_NTB_SECURE) {
                 if (mVerboseLoggingEnabled) {
                     Log.w(TAG, "postProcessResults: non-zero distance stdev with 0||1 num "
                             + "samples!? result=" + rttResult);
@@ -959,5 +962,26 @@ public class WifiNanIfaceCallbackAidlImpl extends IWifiNanIfaceEventCallback.Stu
             rangingResults.add(resultBuilder.build());
         }
         return rangingResults;
+    }
+
+    private byte[] removeSdeaHeaderIfExists(byte[] extendedServiceSpecificInfo) {
+        if (extendedServiceSpecificInfo == null) {
+            return null;
+        }
+        byte[] sdeaHeader = WifiAwareNativeApi.SDEA_HEADER;
+        if (extendedServiceSpecificInfo.length >= sdeaHeader.length) {
+            boolean hasHeader = true;
+            for (int i = 0; i < sdeaHeader.length; i++) {
+                if (extendedServiceSpecificInfo[i] != sdeaHeader[i]) {
+                    hasHeader = false;
+                    break;
+                }
+            }
+            if (hasHeader) {
+                return Arrays.copyOfRange(extendedServiceSpecificInfo, sdeaHeader.length,
+                        extendedServiceSpecificInfo.length);
+            }
+        }
+        return extendedServiceSpecificInfo;
     }
 }

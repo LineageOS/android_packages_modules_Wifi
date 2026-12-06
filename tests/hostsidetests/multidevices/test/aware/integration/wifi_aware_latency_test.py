@@ -87,6 +87,10 @@ _SUBSCRIBE_TYPE_ACTIVE = 1
 
 _REQUEST_NETWORK_TIMEOUT_MS = 15 * 1000
 
+# Aware Pairing Constants
+_PASSWORD = 'Some super secret password'
+_CIPHER_SUITE = constants.Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128
+
 
 class WifiAwareLatencyTest(base_test.BaseTestClass):
     """Set of tests for Wi-Fi Aware Latency."""
@@ -116,12 +120,12 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
 
         def setup_device(device: android_device.AndroidDevice):
             device.load_snippet(
-                'wifi_aware_snippet', PACKAGE_NAME
+                'wifi', PACKAGE_NAME
             )
             for permission in RUNTIME_PERMISSIONS:
                 device.adb.shell(['pm', 'grant', PACKAGE_NAME, permission])
             asserts.abort_all_if(
-                not device.wifi_aware_snippet.wifiAwareIsAvailable(),
+                not device.wifi.wifiAwareIsAvailable(),
                 f'{device} Wi-Fi Aware is not available.',
             )
 
@@ -136,12 +140,13 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
     def setup_test(self):
         for ad in self.ads:
             autils.control_wifi(ad, True)
-            aware_avail = ad.wifi_aware_snippet.wifiAwareIsAvailable()
-            ad.wifi_aware_snippet.wifiAwareCloseAllWifiAwareSession()
+            aware_avail = ad.wifi.wifiAwareIsAvailable()
+            ad.wifi.wifiAwareCloseAllWifiAwareSession()
+            ad.wifi.wifiAwareResetPairedDevices()
             if not aware_avail:
                 ad.log.info('Aware not available. Waiting ...')
                 state_handler = (
-                    ad.wifi_aware_snippet.wifiAwareMonitorStateChange())
+                    ad.wifi.wifiAwareMonitorStateChange())
                 state_handler.waitAndGet(
                     constants.WifiAwareBroadcast.WIFI_AWARE_AVAILABLE)
 
@@ -161,8 +166,9 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
 
     def _teardown_test_on_device(
             self, ad: android_device.AndroidDevice) -> None:
-        ad.wifi_aware_snippet.wifiAwareCloseAllWifiAwareSession()
-        ad.wifi_aware_snippet.connectivityReleaseAllSockets()
+        ad.wifi.wifiAwareCloseAllWifiAwareSession()
+        ad.wifi.wifiAwareResetPairedDevices()
+        ad.wifi.connectivityReleaseAllSockets()
         if ad.is_adb_root:
           autils.reset_device_parameters(ad)
           autils.reset_device_statistics(ad)
@@ -174,19 +180,23 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
 
     def _start_attach(self, ad: android_device.AndroidDevice) -> str:
         """Starts the attach process on the provided device."""
-        handler = ad.wifi_aware_snippet.wifiAwareAttach()
+        handler = ad.wifi.wifiAwareAttach()
         attach_event = handler.waitAndGet(
             event_name = constants.AttachCallBackMethodType.ATTACHED,
             timeout = _DEFAULT_TIMEOUT,
         )
         asserts.assert_true(
-            ad.wifi_aware_snippet.wifiAwareIsSessionAttached(handler.callback_id),
+            ad.wifi.wifiAwareIsSessionAttached(handler.callback_id),
             f'{ad} attach succeeded, but Wi-Fi Aware session is still null.'
         )
         ad.log.info('Attach Wi-Fi Aware session succeeded.')
+        ad.attach_session_id = attach_event.callback_id
+        ad.attach_latency = attach_event.data.get('latencyMs', 0)
         return attach_event.callback_id
 
-    def start_discovery_session(self, dut, session_id, is_publish, dtype, instant_mode = None):
+    def start_discovery_session(self, dut, session_id, is_publish, dtype,
+                                instant_mode = None, ranging_enabled = False,
+                                pairing_enabled = False, pairing_cache_enabled = False):
         """Start a discovery session
 
         Args:
@@ -195,6 +205,8 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
             is_publish: True for a publish session, False for subscribe session
             dtype: Type of the discovery session
             instant_mode: set the channel to use instant communication mode.
+            ranging_enabled: True to enable ranging.
+            pairing_enabled: True to enable pairing config.
 
         Returns:
         Discovery session started event.
@@ -203,13 +215,23 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
         config[constants.SERVICE_NAME] ="GoogleTestServiceXY"
         if instant_mode is not None:
             config[constants.INSTANT_MODE] = instant_mode
+        if pairing_enabled:
+            config[constants.PAIRING_CONFIG] = constants.AwarePairingConfig(
+                pairing_setup_enabled=True,
+                pairing_cache_enabled=pairing_cache_enabled,
+                pairing_verification_enabled=True,
+                bootstrapping_methods=constants.BootstrappingMethod.OPPORTUNISTIC
+            ).to_dict()
         if is_publish:
             config[constants.PUBLISH_TYPE] = dtype
-            disc_id = dut.wifi_aware_snippet.wifiAwarePublish(
+            if ranging_enabled:
+                config[constants.DISCOVERY_KEY_RANGING_ENABLED] = True
+            disc_id = dut.wifi.wifiAwarePublish(
                 session_id, config
             )
             discovery = disc_id.waitAndGet(
                 constants.DiscoverySessionCallbackMethodType.DISCOVER_RESULT)
+            dut.publish_latency = discovery.data.get('latencyMs', 0)
             callback_name = discovery.data[_CALLBACK_NAME]
             asserts.assert_equal(
                 constants.DiscoverySessionCallbackMethodType.PUBLISH_STARTED,
@@ -218,11 +240,15 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
             )
         else:
             config[constants.SUBSCRIBE_TYPE] = dtype
-            disc_id = dut.wifi_aware_snippet.wifiAwareSubscribe(
+            if ranging_enabled:
+                config['min_distance_mm'] = 0
+                config['max_distance_mm'] = 10000
+            disc_id = dut.wifi.wifiAwareSubscribe(
                 session_id, config
             )
             discovery = disc_id.waitAndGet(
                 constants.DiscoverySessionCallbackMethodType.DISCOVER_RESULT)
+            dut.subscribe_latency = discovery.data.get('latencyMs', 0)
             callback_name = discovery.data[_CALLBACK_NAME]
             asserts.assert_equal(
                 constants.DiscoverySessionCallbackMethodType.SUBSCRIBE_STARTED,
@@ -288,12 +314,12 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
                 failed_discoveries = failed_discoveries + 1
                 continue
             finally:
-                self.publisher.wifi_aware_snippet.wifiAwareCloseDiscoverSession(
+                self.publisher.wifi.wifiAwareCloseDiscoverSession(
                     p_disc_id.callback_id)
-                self.subscriber.wifi_aware_snippet.wifiAwareCloseDiscoverSession(
+                self.subscriber.wifi.wifiAwareCloseDiscoverSession(
                     s_disc_id.callback_id)
-                self.publisher.wifi_aware_snippet.wifiAwareDetach(p_id)
-                self.subscriber.wifi_aware_snippet.wifiAwareDetach(s_id)
+                self.publisher.wifi.wifiAwareDetach(p_id)
+                self.subscriber.wifi.wifiAwareDetach(s_id)
             # collect latency information
             latencies.append(
                 discovered_event.data["timestampMs"] - s_session_event.data["timestampMs"]
@@ -359,9 +385,9 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
                 failed_discoveries = failed_discoveries + 1
                 continue
             finally:
-                s_dut.wifi_aware_snippet.wifiAwareCloseDiscoverSession(
+                s_dut.wifi.wifiAwareCloseDiscoverSession(
                     s_disc_id.callback_id)
-                self.subscriber.wifi_aware_snippet.wifiAwareDetach(s_id)
+                self.subscriber.wifi.wifiAwareDetach(s_id)
 
             # collect latency information
             latencies.append(
@@ -379,7 +405,7 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
                              csv_filepath=output_file)
         results[key]["num_failed_discovery"] = failed_discoveries
         logging.info("How many times for failed discovery %s times", failed_discoveries)
-        p_dut.wifi_aware_snippet.wifiAwareCloseDiscoverSession(
+        p_dut.wifi.wifiAwareCloseDiscoverSession(
             p_disc_id.callback_id)
 
     def get_next_msg_id(self):
@@ -439,7 +465,7 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
             # send message
             msg_s2p = "Message Subscriber -> Publisher #%d" % i
             next_msg_id = self.get_next_msg_id()
-            s_dut.wifi_aware_snippet.wifiAwareSendMessage(
+            s_dut.wifi.wifiAwareSendMessage(
                 s_disc_id.callback_id, peer_id_on_sub, next_msg_id, msg_s2p
             )
             time.sleep(5)
@@ -485,9 +511,9 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
         results[key]["messages_rx"] = messages_rx
         results[key]["missing_rx"] = missing_rx
         results[key]["corrupted_rx"] = corrupted_rx
-        p_dut.wifi_aware_snippet.wifiAwareCloseDiscoverSession(
+        p_dut.wifi.wifiAwareCloseDiscoverSession(
             p_disc_id.callback_id)
-        s_dut.wifi_aware_snippet.wifiAwareCloseDiscoverSession(
+        s_dut.wifi.wifiAwareCloseDiscoverSession(
             s_disc_id.callback_id)
 
     def attach_with_identity(self, dut):
@@ -500,7 +526,7 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
             id: Aware session ID.
         mac: Discovery MAC address of this device.
         """
-        handler = dut.wifi_aware_snippet.wifiAwareAttached(True)
+        handler = dut.wifi.wifiAwareAttached(True)
         dut_id = handler.waitAndGet(constants.AttachCallBackMethodType.ATTACHED)
         even = handler.waitAndGet(constants.AttachCallBackMethodType.ID_CHANGED)
         mac = even.data["mac"]
@@ -518,7 +544,7 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
     ) -> callback_handler_v2.CallbackHandlerV2:
         """Requests a Wi-Fi Aware network."""
         network_specifier_parcel = (
-            ad.wifi_aware_snippet.createNetworkSpecifierOob(
+            ad.wifi.createNetworkSpecifierOob(
                 aware_session, role, mac, passphrase, pmk)
         )
         network_request_dict = constants.NetworkRequest(
@@ -526,7 +552,7 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
                 constants.NetworkCapabilities.Transport.TRANSPORT_WIFI_AWARE),
             network_specifier_parcel=network_specifier_parcel["result"],
         ).to_dict()
-        return ad.wifi_aware_snippet.connectivityRequestNetwork(
+        return ad.wifi.connectivityRequestNetwork(
             net_work_request_id,
             network_request_dict,
             _REQUEST_NETWORK_TIMEOUT_MS
@@ -574,7 +600,7 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
                 time.sleep(self.WAIT_FOR_CLUSTER) # Wait for devices to be ready
                 # Initiator (p_dut) sets up server socket
                 p_dut_accept_handler = (
-                    p_dut.wifi_aware_snippet.connectivityServerSocketAccept()
+                    p_dut.wifi.connectivityServerSocketAccept()
                 )
                 network_id = p_dut_accept_handler.callback_id
                 logging.info(f"Iteration {i}: network_id={network_id}")
@@ -639,14 +665,14 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
                 # CLEANUP for this iteration
                 if network_id:
                     try:
-                        s_dut.wifi_aware_snippet.connectivityUnregisterNetwork(
+                        s_dut.wifi.connectivityUnregisterNetwork(
                             network_id)
                     except Exception as e:
                         logging.warning(
                             f"Iteration {i}:"
                             f" Error unregistering network on s_dut: {e}")
                     try:
-                        p_dut.wifi_aware_snippet.connectivityUnregisterNetwork(
+                        p_dut.wifi.connectivityUnregisterNetwork(
                             network_id)
                     except Exception as e:
                         logging.warning(f"Iteration {i}: "
@@ -654,13 +680,13 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
                                         f"p_dut: {e}")
                 if s_id:
                     try:
-                        s_dut.wifi_aware_snippet.wifiAwareDetach(s_id)
+                        s_dut.wifi.wifiAwareDetach(s_id)
                     except Exception as e:
                         logging.warning(f"Iteration {i}: "
                                         f"Error detaching Aware on s_dut: {e}")
                 if p_id:
                     try:
-                        p_dut.wifi_aware_snippet.wifiAwareDetach(p_id)
+                        p_dut.wifi.wifiAwareDetach(p_id)
                     except Exception as e:
                         logging.warning(f"Iteration {i}: "
                                         f"Error detaching Aware on p_dut: {e}")
@@ -764,7 +790,7 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
     ) -> callback_handler_v2.CallbackHandlerV2:
         """Requests and configures a Wi-Fi Aware network connection."""
         network_specifier_parcel = (
-            ad.wifi_aware_snippet.wifiAwareCreateNetworkSpecifier(
+            ad.wifi.wifiAwareCreateNetworkSpecifier(
                 discovery_session,
                 peer,
                 is_accept_any_peer,
@@ -779,7 +805,7 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
         ).to_dict()
         ad.log.debug(
             'Requesting Wi-Fi Aware network: %s', network_request_dict)
-        return ad.wifi_aware_snippet.connectivityRequestNetwork(
+        return ad.wifi.connectivityRequestNetwork(
             net_work_request_id,
             network_request_dict, _REQUEST_NETWORK_TIMEOUT_MS
         )
@@ -826,7 +852,7 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
             p_id, p_mac = self.attach_with_identity(p_dut)
             s_id, s_mac = self.attach_with_identity(s_dut)
         p_dut_accept_handler = (
-            p_dut.wifi_aware_snippet.connectivityServerSocketAccept()
+            p_dut.wifi.connectivityServerSocketAccept()
         )
         network_id = p_dut_accept_handler.callback_id
         for i in range(num_iterations):
@@ -896,14 +922,14 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
                     constants.NetworkCbEventKey.NETWORK_INTERFACE_NAME
                     ]
                 p_ipv6 = (
-                    p_dut.wifi_aware_snippet.connectivityGetLinkLocalIpv6Address(
+                    p_dut.wifi.connectivityGetLinkLocalIpv6Address(
                         p_aware_if
                     )
                 )
                 p_dut.log.info(
                     'interfaceName = %s, ipv6=%s', p_aware_if, p_ipv6)
                 s_ipv6 = (
-                    s_dut.wifi_aware_snippet.connectivityGetLinkLocalIpv6Address(
+                    s_dut.wifi.connectivityGetLinkLocalIpv6Address(
                         s_aware_if
                     )
                 )
@@ -911,13 +937,13 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
                     'interfaceName = %s, ipv6=%s', s_aware_if, s_ipv6)
                 latencies.append(time.perf_counter() - timestamp_start)
                 break
-            p_dut.wifi_aware_snippet.wifiAwareCloseDiscoverSession(
+            p_dut.wifi.wifiAwareCloseDiscoverSession(
                 p_disc_id.callback_id)
-            s_dut.wifi_aware_snippet.wifiAwareCloseDiscoverSession(
+            s_dut.wifi.wifiAwareCloseDiscoverSession(
                 s_disc_id.callback_id)
             if include_setup:
-                p_dut.wifi_aware_snippet.wifiAwareDetach(p_id)
-                s_dut.wifi_aware_snippet.wifiAwareDetach(s_id)
+                p_dut.wifi.wifiAwareDetach(p_id)
+                s_dut.wifi.wifiAwareDetach(s_id)
 
         filename = f"{csv_name}.csv"
         output_file = os.path.join(self.log_path, filename)
@@ -1633,6 +1659,434 @@ class WifiAwareLatencyTest(base_test.BaseTestClass):
         asserts.explicit_pass(
             "test_end_to_end_latency_post_attach_default_dws_instant_mode finished",
             extras=results)
+
+    def run_total_latency_test(self,
+                               instant_mode=None,
+                               ranging_enabled=False,
+                               pairing_enabled=False,
+                               do_message_exchange=False):
+        p_dut = self.ads[0]
+        s_dut = self.ads[1]
+
+        # 1. Attach
+        self._start_attach(s_dut)
+        self._start_attach(p_dut)
+
+        # 2. Publish/Subscribe
+        p_disc_id, p_disc_event = self.start_discovery_session(
+            p_dut, p_dut.attach_session_id, True, _PUBLISH_TYPE_UNSOLICITED,
+            instant_mode=instant_mode, ranging_enabled=ranging_enabled,
+            pairing_enabled=pairing_enabled)
+        s_disc_id, s_disc_event = self.start_discovery_session(
+            s_dut, s_dut.attach_session_id, False, _SUBSCRIBE_TYPE_PASSIVE,
+            instant_mode=instant_mode, ranging_enabled=ranging_enabled,
+            pairing_enabled=pairing_enabled)
+
+        # 3. Discovery
+        event_name = _SERVICE_DISCOVERED
+        if ranging_enabled:
+            event_name = constants.DiscoverySessionCallbackMethodType.SERVICE_DISCOVERED_WITHIN_RANGE
+
+        discovered_event = s_disc_id.waitAndGet(event_name, _DEFAULT_TIMEOUT)
+        peer_id_on_sub = discovered_event.data[constants.WifiAwareSnippetParams.PEER_ID]
+
+        # 4. Optional Message Exchange
+        send_message_latency = 0
+        if do_message_exchange:
+            s_dut.wifi.wifiAwareSendMessage(
+                s_disc_id.callback_id,
+                peer_id_on_sub,
+                self.get_next_msg_id(),
+                "message",
+            )
+            tx_event = s_disc_id.waitAndGet(
+                event_name = _MESSAGE_SEND_RESULT,
+                timeout = _DEFAULT_TIMEOUT,
+            )
+            send_message_latency = tx_event.data.get('latencyMs', 0)
+            p_disc_id.waitAndGet(
+                event_name = _MESSAGE_RECEIVED,
+                timeout = _DEFAULT_TIMEOUT,
+            )
+
+        # 5. Optional Pairing Setup
+        pub_bootstrap_latency = 0
+        sub_bootstrap_latency = 0
+        pub_pairing_latency = 0
+        sub_pairing_latency = 0
+        if pairing_enabled:
+            # Bootstrapping
+            p_dut.wifi.wifiAwareReceiveBootstrapping()
+            s_dut.wifi.wifiAwareInitiateBootstrapping(
+                s_disc_id.callback_id,
+                peer_id_on_sub,
+                constants.BootstrappingMethod.OPPORTUNISTIC,
+            )
+            s_dut.bootstrapping_success_event = s_disc_id.waitAndGet(
+                event_name=constants.DiscoverySessionCallbackMethodType.BOOTSTRAPPING_SUCCEEDED,
+                timeout=_DEFAULT_TIMEOUT,
+            )
+            asserts.assert_equal(
+                s_dut.bootstrapping_success_event.data['bootstrappingMethod'],
+                constants.BootstrappingMethod.OPPORTUNISTIC,
+                'Subscriber received wrong bootstrapping method.',
+            )
+            s_dut.log.info("initiateBootstrapping succeeded")
+
+            p_dut.bootstrapping_success_event = p_disc_id.waitAndGet(
+                event_name=constants.DiscoverySessionCallbackMethodType.BOOTSTRAPPING_SUCCEEDED,
+                timeout=_DEFAULT_TIMEOUT,
+            )
+            asserts.assert_equal(
+                p_dut.bootstrapping_success_event.data['bootstrappingMethod'],
+                constants.BootstrappingMethod.OPPORTUNISTIC,
+                'Publisher received wrong bootstrapping method.',
+            )
+            p_dut.log.info("Bootstrapping confirmed")
+
+            # Pairing Setup
+            s_dut.wifi.wifiAwareInitiatePairing(
+                s_disc_id.callback_id,
+                peer_id_on_sub,
+                'publisher_alias',
+                _CIPHER_SUITE.value,
+                _PASSWORD,
+            )
+            s_dut.log.info("initiatePairing started")
+
+            p_dut.log.info("Waiting for pairing request")
+            pairing_request_event = p_disc_id.waitAndGet(
+                event_name=constants.DiscoverySessionCallbackMethodType.PAIRING_REQUEST_RECEIVED,
+                timeout=_DEFAULT_TIMEOUT,
+            )
+            request_id = pairing_request_event.data['pairingRequestId']
+            pub_peer_id = pairing_request_event.data['peerId']
+            p_dut.wifi.wifiAwareAcceptPairing(
+                p_disc_id.callback_id,
+                request_id,
+                pub_peer_id,
+                'subscriber_alias',
+                _CIPHER_SUITE.value,
+                _PASSWORD,
+            )
+            p_dut.log.info("Pairing request accepted")
+
+            p_dut.pairing_success_event = p_disc_id.waitAndGet(
+                event_name=constants.DiscoverySessionCallbackMethodType.PAIRING_SETUP_SUCCEEDED,
+                timeout=_DEFAULT_TIMEOUT,
+            )
+            asserts.assert_equal(
+                p_dut.pairing_success_event.data['pairedAlias'],
+                'subscriber_alias',
+                'Publisher received wrong alias.',
+            )
+            p_dut.log.info("Pairing confirmed")
+
+            s_dut.pairing_success_event = s_disc_id.waitAndGet(
+                event_name=constants.DiscoverySessionCallbackMethodType.PAIRING_SETUP_SUCCEEDED,
+                timeout=_DEFAULT_TIMEOUT,
+            )
+            asserts.assert_equal(
+                s_dut.pairing_success_event.data['pairedAlias'],
+                'publisher_alias',
+                'Subscriber received wrong alias.',
+            )
+            s_dut.log.info("initiatePairing succeeded")
+
+            pub_bootstrap_latency = p_dut.bootstrapping_success_event.data.get('latencyMs', 0)
+            sub_bootstrap_latency = s_dut.bootstrapping_success_event.data.get('latencyMs', 0)
+            pub_pairing_latency = p_dut.pairing_success_event.data.get('latencyMs', 0)
+            sub_pairing_latency = s_dut.pairing_success_event.data.get('latencyMs', 0)
+
+        # 6. Datapath Setup
+        pub_accept_handler = p_dut.wifi.connectivityServerSocketAccept()
+        network_id = pub_accept_handler.callback_id
+
+        if pairing_enabled:
+            network_specifier_on_pub = constants.WifiAwareNetworkSpecifier(
+                psk_passphrase=_PASSWORD,
+                port=pub_accept_handler.ret_value,
+                transport_protocol=6 # TCP
+            )
+            network_specifier_on_sub = constants.WifiAwareNetworkSpecifier(
+                psk_passphrase=_PASSWORD
+            )
+        else:
+            network_specifier_on_pub = constants.WifiAwareNetworkSpecifier()
+            network_specifier_on_sub = constants.WifiAwareNetworkSpecifier()
+
+        pub_network_handler = self._request_network(
+            ad=p_dut,
+            discovery_session=p_disc_id.callback_id,
+            peer=0,
+            net_work_request_id=network_id,
+            network_specifier_params=network_specifier_on_pub,
+            is_accept_any_peer=True
+        )
+
+        sub_network_handler = self._request_network(
+            ad=s_dut,
+            discovery_session=s_disc_id.callback_id,
+            peer=peer_id_on_sub,
+            net_work_request_id=network_id,
+            network_specifier_params=network_specifier_on_sub,
+            is_accept_any_peer=False
+        )
+
+        pub_events = self.network_callback_events(pub_network_handler, constants.NetworkCbEventName.NETWORK_CALLBACK)
+        sub_events = self.network_callback_events(sub_network_handler, constants.NetworkCbEventName.NETWORK_CALLBACK)
+
+        p_callback_name = self.find_callback_name(pub_events, constants.NetworkCbName.ON_CAPABILITIES_CHANGED)
+        s_callback_name = self.find_callback_name(sub_events, constants.NetworkCbName.ON_CAPABILITIES_CHANGED)
+        asserts.assert_true(p_callback_name and s_callback_name, "Failed to establish datapath")
+
+        p_on_available = self.find_callback_name(pub_events, 'onAvailable')
+        s_on_available = self.find_callback_name(sub_events, 'onAvailable')
+
+        p_dut.datapath_latency = 0
+        if p_on_available:
+            p_create_ts = p_on_available.data.get('creation_timestamp')
+            p_curr_ts = p_on_available.data.get('current_timestamp')
+            if p_create_ts and p_curr_ts:
+                p_dut.datapath_latency = int(p_curr_ts - p_create_ts)
+
+        s_dut.datapath_latency = 0
+        if s_on_available:
+            s_create_ts = s_on_available.data.get('creation_timestamp')
+            s_curr_ts = s_on_available.data.get('current_timestamp')
+            if s_create_ts and s_curr_ts:
+                s_dut.datapath_latency = int(s_curr_ts - s_create_ts)
+
+        # 7. Log KPIs
+        total_pub_latency = (p_dut.attach_latency + p_dut.publish_latency +
+                             pub_bootstrap_latency + pub_pairing_latency + p_dut.datapath_latency)
+        total_sub_latency = (s_dut.attach_latency + s_dut.subscribe_latency +
+                             discovered_event.data.get('discoveryLatencyMs', 0) +
+                             send_message_latency + sub_bootstrap_latency + sub_pairing_latency + s_dut.datapath_latency)
+
+        pub_kpi_str = (f"Test: {self.current_test_info.name}, Mode: Publisher, "
+                       f"attach = {p_dut.attach_latency} ms, publish = {p_dut.publish_latency} ms")
+        if pairing_enabled:
+            pub_kpi_str += f", bootstrapping confirm = {pub_bootstrap_latency} ms, pairing confirm = {pub_pairing_latency} ms"
+        pub_kpi_str += f", datapath = {p_dut.datapath_latency} ms, total = {total_pub_latency} ms"
+        p_dut.log.info(pub_kpi_str)
+
+        sub_kpi_str = (f"Test: {self.current_test_info.name}, Mode: Subscriber, "
+                       f"attach = {s_dut.attach_latency} ms, subscribe = {s_dut.subscribe_latency} ms, "
+                       f"discovery = {discovered_event.data.get('discoveryLatencyMs', 0)} ms")
+        if do_message_exchange:
+            sub_kpi_str += f", send message = {send_message_latency} ms"
+        if pairing_enabled:
+            sub_kpi_str += f", bootstrapping request = {sub_bootstrap_latency} ms, pairing request = {sub_pairing_latency} ms"
+        sub_kpi_str += f", datapath = {s_dut.datapath_latency} ms, total = {total_sub_latency} ms"
+        s_dut.log.info(sub_kpi_str)
+
+        # 8. Teardown
+        p_dut.wifi.wifiAwareCloseDiscoverSession(p_disc_id.callback_id)
+        s_dut.wifi.wifiAwareCloseDiscoverSession(s_disc_id.callback_id)
+        p_dut.wifi.wifiAwareDetach(p_dut.attach_session_id)
+        s_dut.wifi.wifiAwareDetach(s_dut.attach_session_id)
+        p_dut.wifi.connectivityUnregisterNetwork(network_id)
+        s_dut.wifi.connectivityUnregisterNetwork(network_id)
+
+    def run_total_latency_ndp_setup(self,
+                                    instant_mode=None,
+                                    ranging_enabled=False):
+        self.run_total_latency_test(
+            instant_mode=instant_mode,
+            ranging_enabled=ranging_enabled,
+            do_message_exchange=True
+        )
+
+    def run_total_latency_pairing(self, instant_mode=None):
+        self.run_total_latency_test(
+            instant_mode=instant_mode,
+            pairing_enabled=True
+        )
+
+    @ApiTest(
+        apis=[
+            'android.net.wifi.aware.WifiAwareManager#attach('
+            'android.net.wifi.aware.AttachCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareSession#publish('
+            'android.net.wifi.aware.PublishConfig,'
+            'android.net.wifi.aware.DiscoverySessionCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareSession#subscribe('
+            'android.net.wifi.aware.SubscribeConfig,'
+            'android.net.wifi.aware.DiscoverySessionCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareNetworkSpecifier.Builder#build',
+        ]
+    )
+    def test_total_latency_ndp_setup(self):
+        """Measure the total latency for a complete NDP setup:
+        - Start Aware
+        - Discovery
+        - Message exchange
+        - NDP setup
+        """
+        self.run_total_latency_ndp_setup()
+
+    @ApiTest(
+        apis=[
+            'android.net.wifi.aware.WifiAwareManager#attach('
+            'android.net.wifi.aware.AttachCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareSession#publish('
+            'android.net.wifi.aware.PublishConfig,'
+            'android.net.wifi.aware.DiscoverySessionCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareSession#subscribe('
+            'android.net.wifi.aware.SubscribeConfig,'
+            'android.net.wifi.aware.DiscoverySessionCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareNetworkSpecifier.Builder#build',
+        ]
+    )
+    def test_total_latency_ndp_setup_instant_mode(self):
+        """Measure the total latency for a complete NDP setup in instant mode:
+        - Start Aware
+        - Discovery
+        - Message exchange
+        - NDP setup
+        """
+        for ad in self.ads:
+            if not autils.get_aware_capabilities(ad).get("isInstantCommunicationModeSupported"):
+                asserts.skip(f"Device {ad} does not support instant communication mode")
+
+        self.run_total_latency_ndp_setup(instant_mode="5G")
+
+    @ApiTest(
+        apis=[
+            'android.net.wifi.aware.WifiAwareManager#attach('
+            'android.net.wifi.aware.AttachCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareSession#publish('
+            'android.net.wifi.aware.PublishConfig,'
+            'android.net.wifi.aware.DiscoverySessionCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareSession#subscribe('
+            'android.net.wifi.aware.SubscribeConfig,'
+            'android.net.wifi.aware.DiscoverySessionCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareNetworkSpecifier.Builder#build',
+        ]
+    )
+    def test_total_latency_ndp_setup_ranging(self):
+        """Measure the total latency for a complete NDP setup with ranging enabled:
+        - Start Aware
+        - Discovery
+        - Message exchange
+        - NDP setup
+        """
+        self.run_total_latency_ndp_setup(ranging_enabled=True)
+
+    @ApiTest(
+        apis=[
+            'android.net.wifi.aware.WifiAwareManager#attach('
+            'android.net.wifi.aware.AttachCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareSession#publish('
+            'android.net.wifi.aware.PublishConfig,'
+            'android.net.wifi.aware.DiscoverySessionCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareSession#subscribe('
+            'android.net.wifi.aware.SubscribeConfig,'
+            'android.net.wifi.aware.DiscoverySessionCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareNetworkSpecifier.Builder#build',
+        ]
+    )
+    def test_total_latency_ndp_setup_ranging_instant_mode(self):
+        """Measure the total latency for a complete NDP setup with ranging enabled in instant mode:
+        - Start Aware
+        - Discovery
+        - Message exchange
+        - NDP setup
+        """
+        for ad in self.ads:
+            if not autils.get_aware_capabilities(ad).get("isInstantCommunicationModeSupported"):
+                asserts.skip(f"Device {ad} does not support instant communication mode")
+
+        self.run_total_latency_ndp_setup(
+            instant_mode="5G",
+            ranging_enabled=True)
+
+    @ApiTest(
+        apis=[
+            'android.net.wifi.aware.WifiAwareManager#attach('
+            'android.net.wifi.aware.AttachCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareSession#publish('
+            'android.net.wifi.aware.PublishConfig,'
+            'android.net.wifi.aware.DiscoverySessionCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareSession#subscribe('
+            'android.net.wifi.aware.SubscribeConfig,'
+            'android.net.wifi.aware.DiscoverySessionCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.DiscoverySession#initiateBootstrappingRequest('
+            'android.net.wifi.aware.PeerHandle,int)',
+            'android.net.wifi.aware.DiscoverySession#initiatePairingRequest('
+            'android.net.wifi.aware.PeerHandle,java.lang.String,int,java.lang.String)',
+            'android.net.wifi.aware.DiscoverySession#acceptPairingRequest('
+            'int,android.net.wifi.aware.PeerHandle,java.lang.String,int,java.lang.String)',
+            'android.net.wifi.aware.WifiAwareNetworkSpecifier.Builder#build',
+        ]
+    )
+    def test_total_latency_pairing(self):
+        """Measure the total latency for pairing setup and NDP setup:
+        - Start Aware
+        - Discovery
+        - Bootstrapping
+        - Pairing Setup
+        - NDP setup
+        """
+        for ad in self.ads:
+            if not autils.get_aware_capabilities(ad).get("isNanPairingSupported"):
+                asserts.skip(f"Device {ad} does not support Aware pairing")
+
+        self.run_total_latency_pairing()
+
+    @ApiTest(
+        apis=[
+            'android.net.wifi.aware.WifiAwareManager#attach('
+            'android.net.wifi.aware.AttachCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareSession#publish('
+            'android.net.wifi.aware.PublishConfig,'
+            'android.net.wifi.aware.DiscoverySessionCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.WifiAwareSession#subscribe('
+            'android.net.wifi.aware.SubscribeConfig,'
+            'android.net.wifi.aware.DiscoverySessionCallback,'
+            'android.os.Handler)',
+            'android.net.wifi.aware.DiscoverySession#initiateBootstrappingRequest('
+            'android.net.wifi.aware.PeerHandle,int)',
+            'android.net.wifi.aware.DiscoverySession#initiatePairingRequest('
+            'android.net.wifi.aware.PeerHandle,java.lang.String,int,java.lang.String)',
+            'android.net.wifi.aware.DiscoverySession#acceptPairingRequest('
+            'int,android.net.wifi.aware.PeerHandle,java.lang.String,int,java.lang.String)',
+            'android.net.wifi.aware.WifiAwareNetworkSpecifier.Builder#build',
+        ]
+    )
+    def test_total_latency_pairing_instant_mode(self):
+        """Measure the total latency for pairing setup and NDP setup in instant mode:
+        - Start Aware
+        - Discovery
+        - Bootstrapping
+        - Pairing Setup
+        - NDP setup
+        """
+        for ad in self.ads:
+            if not autils.get_aware_capabilities(ad).get("isNanPairingSupported"):
+                asserts.skip(f"Device {ad} does not support Aware pairing")
+            if not autils.get_aware_capabilities(ad).get("isInstantCommunicationModeSupported"):
+                asserts.skip(f"Device {ad} does not support instant communication mode")
+
+        self.run_total_latency_pairing(instant_mode="5G")
 
 
 if __name__ == '__main__':

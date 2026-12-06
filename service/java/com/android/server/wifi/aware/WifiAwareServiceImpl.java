@@ -23,13 +23,16 @@ import static com.android.server.wifi.WifiSettingsConfigStore.WIFI_AWARE_VERBOSE
 
 import android.Manifest;
 import android.annotation.NonNull;
-import android.content.Context;
+import android.content.AttributionSource;
 import android.content.pm.PackageManager;
 import android.net.wifi.IBooleanListener;
 import android.net.wifi.IIntegerListener;
 import android.net.wifi.IListListener;
+import android.net.wifi.IMapListener;
+import android.net.wifi.WifiContext;
 import android.net.wifi.WifiManager;
 import android.net.wifi.aware.AwareDataPathRequest;
+import android.net.wifi.aware.AwarePairingConfig;
 import android.net.wifi.aware.AwareParams;
 import android.net.wifi.aware.AwareResources;
 import android.net.wifi.aware.Characteristics;
@@ -72,6 +75,8 @@ import com.android.wifi.resources.R;
 
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
+import java.util.Objects;
+import java.util.Random;
 
 /**
  * Implementation of the IWifiAwareManager AIDL interface. Performs validity
@@ -90,6 +95,7 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
     private WifiAwareNativeApi mWifiAwareNativeApi;
     private WifiAwareNativeCallback mWifiAwareNativeCallback;
     private WifiAwareShellCommand mShellCommand;
+    private String mAutoPairingAlias;
     private RunnerHandler mHandler;
 
     private final Object mLock = new Object();
@@ -97,11 +103,11 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
             new SparseArray<>();
     private int mNextClientId = 1;
     private final SparseIntArray mUidByClientId = new SparseIntArray();
-    private final Context mContext;
+    private final WifiContext mContext;
     private final BuildProperties mBuildProperties;
     private final FrameworkFacade mFrameworkFacade;
 
-    public WifiAwareServiceImpl(Context context) {
+    public WifiAwareServiceImpl(WifiContext context) {
         mContext = context;
         mBuildProperties = new SystemBuildProperties();
         mFrameworkFacade = new FrameworkFacade();
@@ -139,6 +145,8 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         mWifiAwareNativeCallback = wifiAwareNativeCallback;
 
         mHandler.post(() -> {
+            int randomDigits = new Random().nextInt(9000) + 1000;
+            mAutoPairingAlias = "Android" + randomDigits;
             mStateManager.start(mContext, handlerThread.getLooper(), awareMetrics,
                     wifiPermissionsUtil, permissionsWrapper, new Clock(), netdWrapper,
                     interfaceConflictManager, wifiLockManager);
@@ -252,6 +260,14 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         int uid = getMockableCallingUid();
         mWifiPermissionsUtil.checkPackage(uid, callingPackage);
         enforceChangePermission();
+        long callingIdentity = Binder.clearCallingIdentity();
+        try {
+            if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
+                throw new SecurityException("UID " + uid + " not visible to the current user");
+            }
+        } finally {
+            Binder.restoreCallingIdentity(callingIdentity);
+        }
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "resetPairedDevices: callingPackage=" + callingPackage);
         }
@@ -263,6 +279,14 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         int uid = getMockableCallingUid();
         mWifiPermissionsUtil.checkPackage(uid, callingPackage);
         enforceChangePermission();
+        long callingIdentity = Binder.clearCallingIdentity();
+        try {
+            if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
+                throw new SecurityException("UID " + uid + " not visible to the current user");
+            }
+        } finally {
+            Binder.restoreCallingIdentity(callingIdentity);
+        }
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "removePairedDevice: callingPackage=" + callingPackage + ", alias=" + alias);
         }
@@ -277,7 +301,46 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         int uid = getMockableCallingUid();
         mWifiPermissionsUtil.checkPackage(uid, callingPackage);
         enforceAccessPermission();
+        long callingIdentity = Binder.clearCallingIdentity();
+        try {
+            if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
+                throw new SecurityException("UID " + uid + " not visible to the current user");
+            }
+        } finally {
+            Binder.restoreCallingIdentity(callingIdentity);
+        }
         mStateManager.getPairedDevices(callingPackage, listener);
+    }
+
+    @Override
+    public void getPairedDevicesPrivileged(@NonNull IMapListener listener) {
+        if (listener == null) {
+            throw new IllegalArgumentException("listener should not be null");
+        }
+        int uid = getMockableCallingUid();
+        if (!mWifiPermissionsUtil.checkNetworkSettingsPermission(uid)) {
+            throw new SecurityException("getPairedDevicesPrivileged requires "
+                    + "NETWORK_SETTINGS permission");
+        }
+        mStateManager.getPairedDevicesPrivileged(listener);
+    }
+
+    @Override
+    public void removePairedDevicePrivileged(@NonNull String packageName, String alias,
+            IIntegerListener listener) {
+        if (packageName == null) {
+            throw new IllegalArgumentException("packageName should not be null");
+        }
+        int uid = getMockableCallingUid();
+        if (!mWifiPermissionsUtil.checkNetworkSettingsPermission(uid)) {
+            throw new SecurityException("removePairedDevicePrivileged requires "
+                    + "NETWORK_SETTINGS permission");
+        }
+        if (mVerboseLoggingEnabled) {
+            Log.v(TAG, "removePairedDevicePrivileged: packageName=" + packageName
+                    + ", alias=" + alias);
+        }
+        mStateManager.removePairedDevicePrivileged(packageName, alias, listener);
     }
 
     @Override
@@ -285,6 +348,14 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         int uid = getMockableCallingUid();
         mWifiPermissionsUtil.checkPackage(uid, callingPackage);
         enforceChangePermission();
+        long callingIdentity = Binder.clearCallingIdentity();
+        try {
+            if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
+                throw new SecurityException("UID " + uid + " not visible to the current user");
+            }
+        } finally {
+            Binder.restoreCallingIdentity(callingIdentity);
+        }
         if (mVerboseLoggingEnabled) {
             Log.v(
                     TAG,
@@ -305,6 +376,14 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         int uid = getMockableCallingUid();
         mWifiPermissionsUtil.checkPackage(uid, callingPackage);
         enforceAccessPermission();
+        long callingIdentity = Binder.clearCallingIdentity();
+        try {
+            if (!mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(uid)) {
+                throw new SecurityException("UID " + uid + " not visible to the current user");
+            }
+        } finally {
+            Binder.restoreCallingIdentity(callingIdentity);
+        }
         mStateManager.isOpportunistic(callingPackage, listener);
     }
 
@@ -517,7 +596,9 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         if (publishConfig == null) {
             throw new IllegalArgumentException("PublishConfig must not be null");
         }
-        publishConfig.assertValid(mStateManager.getCharacteristics(),
+        Characteristics characteristics = mStateManager.getCharacteristics();
+        publishConfig.assertValid(
+                characteristics,
                 mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI_RTT));
 
         if (SdkLevel.isAtLeastU() && publishConfig.isSuspendable()
@@ -527,6 +608,7 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         }
 
         enforceClientValidity(uid, clientId);
+        publishConfig = maybeInjectAutoPairingConfiguration(characteristics, publishConfig);
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "publish: uid=" + uid + ", clientId=" + clientId + ", publishConfig="
                     + publishConfig + ", callback=" + callback);
@@ -543,7 +625,9 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         if (publishConfig == null) {
             throw new IllegalArgumentException("PublishConfig must not be null");
         }
-        publishConfig.assertValid(mStateManager.getCharacteristics(),
+        Characteristics characteristics = mStateManager.getCharacteristics();
+        publishConfig.assertValid(
+                characteristics,
                 mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI_RTT));
 
         int uid = getMockableCallingUid();
@@ -554,6 +638,7 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         }
 
         enforceClientValidity(uid, clientId);
+        publishConfig = maybeInjectAutoPairingConfiguration(characteristics, publishConfig);
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "updatePublish: uid=" + uid + ", clientId=" + clientId + ", sessionId="
                     + sessionId + ", config=" + publishConfig);
@@ -581,7 +666,9 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         if (subscribeConfig == null) {
             throw new IllegalArgumentException("SubscribeConfig must not be null");
         }
-        subscribeConfig.assertValid(mStateManager.getCharacteristics(),
+        Characteristics characteristics = mStateManager.getCharacteristics();
+        subscribeConfig.assertValid(
+                characteristics,
                 mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI_RTT));
 
         if (SdkLevel.isAtLeastU() && subscribeConfig.isSuspendable()
@@ -591,6 +678,7 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         }
 
         enforceClientValidity(uid, clientId);
+        subscribeConfig = maybeInjectAutoPairingConfiguration(characteristics, subscribeConfig);
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "subscribe: uid=" + uid + ", clientId=" + clientId + ", config="
                     + subscribeConfig + ", callback=" + callback);
@@ -607,7 +695,9 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         if (subscribeConfig == null) {
             throw new IllegalArgumentException("SubscribeConfig must not be null");
         }
-        subscribeConfig.assertValid(mStateManager.getCharacteristics(),
+        Characteristics characteristics = mStateManager.getCharacteristics();
+        subscribeConfig.assertValid(
+                characteristics,
                 mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI_RTT));
 
         int uid = getMockableCallingUid();
@@ -618,6 +708,7 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
         }
 
         enforceClientValidity(uid, clientId);
+        subscribeConfig = maybeInjectAutoPairingConfiguration(characteristics, subscribeConfig);
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "updateSubscribe: uid=" + uid + ", clientId=" + clientId + ", sessionId="
                     + sessionId + ", config=" + subscribeConfig);
@@ -661,6 +752,10 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
     @Override
     public void requestMacAddresses(int uid, int[] peerIds, IWifiAwareMacAddressProvider callback) {
         enforceNetworkStackPermission();
+        if (callback == null) {
+            Log.e(TAG, "requestMacAddresses: callback is null, uid=" + uid);
+            return;
+        }
 
         mStateManager.requestMacAddresses(uid, peerIds, callback);
     }
@@ -735,6 +830,25 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
             Log.v(TAG,
                     "initiateNanPairingRequest: sessionId=" + sessionId + ", uid=" + uid
                             + ", clientId=" + clientId + ", peerId=" + peerId);
+        }
+        mStateManager.initiateNanPairingSetupRequest(clientId, sessionId, peerId, password,
+                pairingDeviceAlias, cipherSuite);
+    }
+
+    @Override
+    public void initiateNanPairingSetupRequestInternal(int clientId, int sessionId, int peerId,
+            String password, String pairingDeviceAlias, int cipherSuite) {
+        int uid = getMockableCallingUid();
+        try {
+            mWifiPermissionsUtil.checkPackage(uid, mContext.getWifiDialogApkPkgName());
+        } catch (SecurityException e) {
+            Log.e(TAG, "initiateNanPairingSetupRequestInternal: " + e.getMessage());
+            return;
+        }
+        if (mVerboseLoggingEnabled) {
+            Log.v(TAG,
+                    "initiateNanPairingSetupRequestInternal: sessionId=" + sessionId + ", uid="
+                            + uid + ", clientId=" + clientId + ", peerId=" + peerId);
         }
         mStateManager.initiateNanPairingSetupRequest(clientId, sessionId, peerId, password,
                 pairingDeviceAlias, cipherSuite);
@@ -899,7 +1013,8 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
             mWifiPermissionsUtil.enforceLocationPermission(callingPackage, callingFeatureId, uid);
         } else {
             mWifiPermissionsUtil.enforceNearbyDevicesPermission(extras.getParcelable(
-                    WifiManager.EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE), true, message);
+                    WifiManager.EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE, AttributionSource.class),
+                    true, message);
         }
     }
 
@@ -910,6 +1025,100 @@ public class WifiAwareServiceImpl extends IWifiAwareManager.Stub {
     private boolean checkNetworkStackPermission() {
         return mContext.checkCallingOrSelfPermission(Manifest.permission.NETWORK_STACK)
                 == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private PublishConfig maybeInjectAutoPairingConfiguration(
+            Characteristics characteristics, PublishConfig publishConfig) {
+        if (!SdkLevel.isAtLeastU() || !publishConfig.isFrameworkOffloadedPairingEnabled()) {
+            return publishConfig;
+        }
+        Objects.requireNonNull(characteristics, "NAN characteristics are not available");
+        if (!characteristics.isAwarePairingSupported()) {
+            Log.e(TAG, "maybeInjectAutoPairingConfiguration: NAN pairing is not supported");
+            throw new IllegalArgumentException("NAN pairing is not supported");
+        }
+        if ((characteristics.getSupportedPairingCipherSuites()
+                        & WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128)
+                == 0) {
+            Log.e(TAG, "maybeInjectAutoPairingConfiguration: 128-bit NAN pairing is not supported");
+            throw new IllegalArgumentException("NCS_PK_PASN_128 is not supported");
+        }
+        AwarePairingConfig pairingConfig =
+                new AwarePairingConfig.Builder()
+                        .setPairingSetupEnabled(true)
+                        .setBootstrappingMethods(
+                                AwarePairingConfig.PAIRING_BOOTSTRAPPING_PIN_CODE_DISPLAY
+                                | AwarePairingConfig.PAIRING_BOOTSTRAPPING_PASSPHRASE_DISPLAY)
+                        .setPairingVerificationEnabled(true)
+                        .setPairingCacheEnabled(true)
+                        .build();
+        if (mVerboseLoggingEnabled) {
+            Log.v(
+                    TAG,
+                    "maybeInjectAutoPairingConfiguration: Injected default AwarePairingConfig for"
+                            + " PIN/Passphrase Display");
+        }
+        PublishConfig.Builder builder =
+                new PublishConfig.Builder(publishConfig).setPairingConfig(pairingConfig);
+        if (!WifiAwareAutoPairingManager.isValidSsiForAutoPairing(
+                publishConfig.mServiceSpecificInfo)) {
+            if (mVerboseLoggingEnabled) {
+                Log.v(
+                        TAG,
+                        "maybeInjectAutoPairingConfiguration: SSI is not valid for auto-pairing. "
+                                + "Injecting default SSI for auto-pairing.");
+            }
+            builder.setServiceSpecificInfo(WifiAwareAutoPairingManager.generateSsiForAutoPairing(
+                    publishConfig.mServiceSpecificInfo, mAutoPairingAlias));
+        }
+        return builder.build();
+    }
+
+    private SubscribeConfig maybeInjectAutoPairingConfiguration(
+            Characteristics characteristics, SubscribeConfig subscribeConfig) {
+        if (!SdkLevel.isAtLeastU() || !subscribeConfig.isFrameworkOffloadedPairingEnabled()) {
+            return subscribeConfig;
+        }
+        Objects.requireNonNull(characteristics, "NAN characteristics are not available");
+        if (!characteristics.isAwarePairingSupported()) {
+            Log.e(TAG, "maybeInjectAutoPairingConfiguration: NAN pairing is not supported");
+            throw new IllegalArgumentException("NAN pairing is not supported");
+        }
+        if ((characteristics.getSupportedPairingCipherSuites()
+                        & WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128)
+                == 0) {
+            Log.e(TAG, "maybeInjectAutoPairingConfiguration: 128-bit NAN pairing is not supported");
+            throw new IllegalArgumentException("NCS_PK_PASN_128 is not supported");
+        }
+        AwarePairingConfig pairingConfig =
+                new AwarePairingConfig.Builder()
+                        .setPairingSetupEnabled(true)
+                        .setPairingCacheEnabled(true)
+                        .setBootstrappingMethods(
+                                AwarePairingConfig.PAIRING_BOOTSTRAPPING_PIN_CODE_KEYPAD
+                                | AwarePairingConfig.PAIRING_BOOTSTRAPPING_PASSPHRASE_KEYPAD)
+                        .setPairingVerificationEnabled(true)
+                        .build();
+        if (mVerboseLoggingEnabled) {
+            Log.v(
+                    TAG,
+                    "maybeInjectAutoPairingConfiguration: Injected default AwarePairingConfig for"
+                            + " PIN/Passphrase Keypad");
+        }
+        SubscribeConfig.Builder builder =
+                new SubscribeConfig.Builder(subscribeConfig).setPairingConfig(pairingConfig);
+        if (!WifiAwareAutoPairingManager.isValidSsiForAutoPairing(
+                subscribeConfig.mServiceSpecificInfo)) {
+            if (mVerboseLoggingEnabled) {
+                Log.v(
+                        TAG,
+                        "maybeInjectAutoPairingConfiguration: SSI is not valid for auto-pairing. "
+                                + "Injecting default SSI for auto-pairing.");
+            }
+            builder.setServiceSpecificInfo(WifiAwareAutoPairingManager.generateSsiForAutoPairing(
+                    subscribeConfig.mServiceSpecificInfo, mAutoPairingAlias));
+        }
+        return builder.build();
     }
 
     /**

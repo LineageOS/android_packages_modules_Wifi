@@ -17,6 +17,7 @@
 package android.net.wifi;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
@@ -104,7 +105,6 @@ public final class SoftApConfiguration implements Parcelable {
     /**
      * Device is allowed to choose the optimal band (2GHz, 5GHz, 6GHz) based on device capability,
      * operating country code and current radio conditions.
-     * @hide
      *
      * @deprecated This is no longer supported. The value is fixed at
      * (BAND_2GHZ | BAND_5GHZ | BAND_6GHZ) even if a new band is supported in the future, for
@@ -118,13 +118,11 @@ public final class SoftApConfiguration implements Parcelable {
      * A default value used to configure shut down timeout setting to default value.
      * See {@link Builder#setShutdownTimeoutMillis(long)} or
      * {@link Builder#setBridgedModeOpportunisticShutdownTimeoutMillis(long)} for details.
-     *
-     * @hide
      */
     @SystemApi
     public static final long DEFAULT_TIMEOUT = -1;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(flag = true, prefix = { "BAND_TYPE_" }, value = {
             BAND_2GHZ,
@@ -136,8 +134,8 @@ public final class SoftApConfiguration implements Parcelable {
 
     /**
      * All of the supported band types.
-     * @hide
      */
+    @Hide
     public static int[] BAND_TYPES = {BAND_2GHZ, BAND_5GHZ, BAND_6GHZ, BAND_60GHZ};
 
     private static boolean isBandValid(@BandType int band) {
@@ -164,9 +162,8 @@ public final class SoftApConfiguration implements Parcelable {
     /**
      * Removes zero support on
      * {@link android.net.wifi.SoftApConfiguration.Builder#setShutdownTimeoutMillis(long)}.
-     *
-     * @hide
      */
+    @Hide
     @ChangeId
     @EnabledAfter(targetSdkVersion = Build.VERSION_CODES.S)
     public static final long REMOVE_ZERO_FOR_TIMEOUT_SETTING = 213289672L;
@@ -330,7 +327,7 @@ public final class SoftApConfiguration implements Parcelable {
      */
     private final long mShutdownTimeoutMillis;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(prefix = {"RANDOMIZATION_"}, value = {
             RANDOMIZATION_NONE,
@@ -340,8 +337,6 @@ public final class SoftApConfiguration implements Parcelable {
 
     /**
      * Use the factory MAC address as the BSSID of the AP.
-     *
-     * @hide
      */
     @SystemApi
     public static final int RANDOMIZATION_NONE = 0;
@@ -351,8 +346,6 @@ public final class SoftApConfiguration implements Parcelable {
      * The MAC address is persisted per SSID - i.e. as long as the SSID of the AP doesn't change
      * then it will have a persistent MAC address (which is initially random and is not the factory
      * MAC address).
-     *
-     * @hide
      */
     @SystemApi
     public static final int RANDOMIZATION_PERSISTENT = 1;
@@ -360,7 +353,6 @@ public final class SoftApConfiguration implements Parcelable {
     /**
      * Generate a randomized MAC address as the BSSID of the AP. The MAC address is not persisted
      * - it is re-generated every time the AP is re-enabled.
-     * @hide
      */
     @SystemApi
     public static final int RANDOMIZATION_NON_PERSISTENT = 2;
@@ -447,7 +439,7 @@ public final class SoftApConfiguration implements Parcelable {
      */
     public static final int SECURITY_TYPE_WPA3_OWE = 5;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(prefix = { "SECURITY_TYPE_" }, value = {
         SECURITY_TYPE_OPEN,
@@ -810,7 +802,6 @@ public final class SoftApConfiguration implements Parcelable {
 
     /**
      * Return VendorElements for the AP.
-     * @hide
      */
     @NonNull
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -824,8 +815,8 @@ public final class SoftApConfiguration implements Parcelable {
 
     /**
      * @see #getVendorElements()
-     * @hide
      */
+    @Hide
     public List<ScanResult.InformationElement> getVendorElementsInternal() {
         return new ArrayList<>(mVendorElements);
     }
@@ -866,7 +857,6 @@ public final class SoftApConfiguration implements Parcelable {
      * See also {@link Builder#setBand(int)}.
      *
      * @deprecated This API is deprecated. Use {@link #getChannels()} instead.
-     * @hide
      */
     @Deprecated
     @SystemApi
@@ -883,9 +873,8 @@ public final class SoftApConfiguration implements Parcelable {
      *
      * Note: return array may only include one band when current setting is single AP mode.
      * See also {@link Builder#setBands(int[])}.
-     *
-     * @hide
      */
+    @Hide
     @Keep
     public @NonNull int[] getBands() {
         int[] bands = new int[mChannels.size()];
@@ -903,7 +892,6 @@ public final class SoftApConfiguration implements Parcelable {
      * See also {@link Builder#setChannel(int, int)}.
      *
      * @deprecated This API is deprecated. Use {@link #getChannels()} instead.
-     * @hide
      */
     @Deprecated
     @SystemApi
@@ -950,8 +938,6 @@ public final class SoftApConfiguration implements Parcelable {
     /**
      * Returns the maximum number of clients that can associate to the AP.
      * See also {@link Builder#setMaxNumberOfClients(int)}.
-     *
-     * @hide
      */
     @SystemApi
     public int getMaxNumberOfClients() {
@@ -962,8 +948,6 @@ public final class SoftApConfiguration implements Parcelable {
      * Returns whether auto shutdown is enabled or not.
      * The Soft AP will shutdown when there are no devices associated to it for
      * the timeout duration. See also {@link Builder#setAutoShutdownEnabled(boolean)}.
-     *
-     * @hide
      */
     @SystemApi
     public boolean isAutoShutdownEnabled() {
@@ -974,8 +958,6 @@ public final class SoftApConfiguration implements Parcelable {
      * Returns the shutdown timeout in milliseconds.
      * The Soft AP will shutdown when there are no devices associated to it for
      * the timeout duration. See also {@link Builder#setShutdownTimeoutMillis(long)}.
-     *
-     * @hide
      */
     @SystemApi
     public long getShutdownTimeoutMillis() {
@@ -993,8 +975,6 @@ public final class SoftApConfiguration implements Parcelable {
      * See also {@link Builder#setClientControlByUserEnabled(Boolean)}.
      *
      * @return true when client isolation is enable.
-     *
-     * @hide
      */
     @SystemApi
     public boolean isClientControlByUserEnabled() {
@@ -1005,8 +985,6 @@ public final class SoftApConfiguration implements Parcelable {
      * Returns List of clients which aren't allowed to associate to the AP.
      *
      * Clients are configured using {@link Builder#setBlockedClientList(List)}
-     *
-     * @hide
      */
     @NonNull
     @SystemApi
@@ -1017,8 +995,6 @@ public final class SoftApConfiguration implements Parcelable {
     /**
      * List of clients which are allowed to associate to the AP.
      * Clients are configured using {@link Builder#setAllowedClientList(List)}
-     *
-     * @hide
      */
     @NonNull
     @SystemApi
@@ -1029,8 +1005,6 @@ public final class SoftApConfiguration implements Parcelable {
     /**
      * Returns the level of MAC randomization for the AP BSSID.
      * See also {@link Builder#setMacRandomizationSetting(int)}.
-     *
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.S)
     @SystemApi
@@ -1042,9 +1016,7 @@ public final class SoftApConfiguration implements Parcelable {
         return getMacRandomizationSettingInternal();
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @MacRandomizationSetting
     public int getMacRandomizationSettingInternal() {
         return mMacRandomizationSetting;
@@ -1054,7 +1026,6 @@ public final class SoftApConfiguration implements Parcelable {
      * Returns whether opportunistic shutdown of an instance in bridged AP is enabled or not.
      *
      * See also {@link Builder#setBridgedModeOpportunisticShutdownEnabled(boolean)}
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.S)
     @SystemApi
@@ -1067,16 +1038,16 @@ public final class SoftApConfiguration implements Parcelable {
 
     /**
      * @see #isBridgedModeOpportunisticShutdownEnabled()
-     * @hide
      */
+    @Hide
     public boolean isBridgedModeOpportunisticShutdownEnabledInternal() {
         return mBridgedModeOpportunisticShutdownEnabled;
     }
 
     /**
      * @see #isIeee80211axEnabled()
-     * @hide
      */
+    @Hide
     public boolean isIeee80211axEnabledInternal() {
         return mIeee80211axEnabled;
     }
@@ -1086,7 +1057,6 @@ public final class SoftApConfiguration implements Parcelable {
      * This is an indication that if the device support 802.11ax AP then to enable or disable
      * that feature. If the device does not support 802.11ax AP then this flag is ignored.
      * See also {@link Builder#setIeee80211axEnabled(boolean)}
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.S)
     @SystemApi
@@ -1102,7 +1072,6 @@ public final class SoftApConfiguration implements Parcelable {
      * This is an indication that if the device support 802.11be AP then to enable or disable
      * that feature. If the device does not support 802.11be AP then this flag is ignored.
      * See also {@link Builder#setIeee80211beEnabled(boolean)}
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     @SystemApi
@@ -1123,8 +1092,6 @@ public final class SoftApConfiguration implements Parcelable {
      * {@link #BAND_2GHZ}, {@link #BAND_5GHZ}, {@link #BAND_6GHZ}.
      *
      * @return array of the allowed channels for ACS in that band
-     *
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     @NonNull
@@ -1149,8 +1116,6 @@ public final class SoftApConfiguration implements Parcelable {
      * Returns configured maximum channel bandwidth for the SoftAp connection.
      *
      * If not configured, it will return {@link SoftApInfo#CHANNEL_WIDTH_AUTO}
-     *
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     @SystemApi
@@ -1168,8 +1133,6 @@ public final class SoftApConfiguration implements Parcelable {
      * The {@link SoftApConfiguration} is considered user edited once the
      * {@link WifiManager#setSoftApConfiguration(SoftApConfiguration)} is called
      * - whether or not that configuration is the same as the default system configuration!
-     *
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.S)
     @SystemApi
@@ -1186,17 +1149,13 @@ public final class SoftApConfiguration implements Parcelable {
      * The Soft AP may be configured to use a persistent randomized MAC address with
      * {@link Builder#setMacRandomizationSetting(int)}. This method returns the persistent
      * randomized MAC address which will be used for the Soft AP controlled by this configuration.
-     *
-     * @hide
      */
     @SystemApi
     public @NonNull MacAddress getPersistentRandomizedMacAddress() {
         return mPersistentRandomizedMacAddress;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public boolean isUserConfigurationInternal() {
         return mIsUserConfiguration;
     }
@@ -1206,8 +1165,6 @@ public final class SoftApConfiguration implements Parcelable {
      * An instance in bridged AP will shutdown when there is no device associated to it for
      * the timeout duration. See also
      * {@link Builder#setBridgedModeOpportunisticShutdownTimeoutMillis(long)}.
-     *
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     @SystemApi
@@ -1219,9 +1176,7 @@ public final class SoftApConfiguration implements Parcelable {
     }
 
 
-    /**
-     * @hide
-     */
+    @Hide
     public long getBridgedModeOpportunisticShutdownTimeoutMillisInternal() {
         return mBridgedModeOpportunisticShutdownTimeoutMillis;
     }
@@ -1231,7 +1186,6 @@ public final class SoftApConfiguration implements Parcelable {
      * Builder#setVendorData(List)}
      *
      * @return Vendor configuration data, or empty list if it does not exist.
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     @FlaggedApi(Flags.FLAG_ANDROID_V_WIFI_API)
@@ -1249,8 +1203,6 @@ public final class SoftApConfiguration implements Parcelable {
      *
      * Client isolation is used to disallow a connected Soft AP
      * client to communicate with other connected clients.
-     *
-     * @hide
      */
     @RequiresApi(Build.VERSION_CODES.BAKLAVA)
     @FlaggedApi(Flags.FLAG_AP_ISOLATE)
@@ -1265,8 +1217,6 @@ public final class SoftApConfiguration implements Parcelable {
     /**
      * Returns whether the frameworks should do band settings optimization.
      * (i.e. Auto appending 2.4G band to cover co-existence / country code restriction).
-     *
-     * @hide
      */
     @FlaggedApi(Flags.FLAG_BAND_OPTIMIZATION_CONTROL)
     @SystemApi
@@ -1289,7 +1239,6 @@ public final class SoftApConfiguration implements Parcelable {
      *
      * <li> SoftAp security type in {@link WifiConfiguration.KeyMgmt} only supports
      * NONE, WPA2_PSK, so conversion is limited to these security type.</li>
-     * @hide
      */
     @Nullable
     @SystemApi
@@ -1410,8 +1359,6 @@ public final class SoftApConfiguration implements Parcelable {
 
         /**
          * Constructs a Builder initialized from an existing {@link SoftApConfiguration} instance.
-         *
-         * @hide
          */
         @SystemApi
         public Builder(@NonNull SoftApConfiguration other) {
@@ -1461,9 +1408,8 @@ public final class SoftApConfiguration implements Parcelable {
          * Builds the {@link SoftApConfiguration} without any check.
          *
          * @return A new {@link SoftApConfiguration}, as configured by previous method calls.
-         *
-         * @hide
          */
+       @Hide
         @VisibleForTesting
         @NonNull
         public SoftApConfiguration buildWithoutCheck() {
@@ -1571,8 +1517,6 @@ public final class SoftApConfiguration implements Parcelable {
          *                                  representation is longer than 32 bytes.
          *
          * @deprecated Use {@link #setWifiSsid(WifiSsid)} instead.
-         *
-         * @hide
          */
         @NonNull
         @Deprecated
@@ -1601,7 +1545,6 @@ public final class SoftApConfiguration implements Parcelable {
          */
         @NonNull
         @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-        @FlaggedApi(Flags.FLAG_PUBLIC_SSID_BSSID_PASSPHRASE_FOR_DO_CARRIER_TETHERING)
         public Builder setWifiSsid(@Nullable WifiSsid wifiSsid) {
             if (!SdkLevel.isAtLeastT()) {
                 throw new UnsupportedOperationException();
@@ -1618,8 +1561,6 @@ public final class SoftApConfiguration implements Parcelable {
          *
          * @param vendorElements VendorElements
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @NonNull
         @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -1692,7 +1633,6 @@ public final class SoftApConfiguration implements Parcelable {
                 android.Manifest.permission.TETHER_PRIVILEGED,
                 NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK,
         }, conditional = true)
-        @FlaggedApi(Flags.FLAG_PUBLIC_SSID_BSSID_PASSPHRASE_FOR_DO_CARRIER_TETHERING)
         public Builder setBssid(@Nullable MacAddress bssid) {
             if (bssid != null) {
                 Preconditions.checkArgument(!bssid.equals(WifiManager.ALL_ZEROS_MAC_ADDRESS));
@@ -1734,7 +1674,6 @@ public final class SoftApConfiguration implements Parcelable {
          *             - {@link #SECURITY_TYPE_WPA3_SAE_TRANSITION}
          */
         @NonNull
-        @FlaggedApi(Flags.FLAG_PUBLIC_SSID_BSSID_PASSPHRASE_FOR_DO_CARRIER_TETHERING)
         public Builder setPassphrase(@Nullable String passphrase, @SecurityType int securityType) {
             if (!SdkLevel.isAtLeastT()
                     && (securityType == SECURITY_TYPE_WPA3_OWE_TRANSITION
@@ -1777,8 +1716,6 @@ public final class SoftApConfiguration implements Parcelable {
          *
          * @param hiddenSsid true for a hidden SSID, false otherwise.
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @NonNull
         @SystemApi
@@ -1796,8 +1733,6 @@ public final class SoftApConfiguration implements Parcelable {
          * {@link #BAND_2GHZ}, {@link #BAND_5GHZ}, {@link #BAND_6GHZ}.
          * @return Builder for chaining.
          * @throws IllegalArgumentException when an invalid band type is provided.
-         *
-         * @hide
          */
         @NonNull
         @SystemApi
@@ -1831,8 +1766,6 @@ public final class SoftApConfiguration implements Parcelable {
          * @return Builder for chaining.
          * @throws IllegalArgumentException when more than 2 bands are set or an invalid band type
          *                                  is provided.
-         *
-         * @hide
          */
         @RequiresApi(Build.VERSION_CODES.S)
         @NonNull
@@ -1884,8 +1817,6 @@ public final class SoftApConfiguration implements Parcelable {
          * @param band containing this channel.
          * @return Builder for chaining.
          * @throws IllegalArgumentException when the invalid channel or band type is configured.
-         *
-         * @hide
          */
         @NonNull
         @SystemApi
@@ -1982,8 +1913,6 @@ public final class SoftApConfiguration implements Parcelable {
          *
          * @param maxNumberOfClients maximum client number of the AP.
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @NonNull
         @SystemApi
@@ -2007,8 +1936,6 @@ public final class SoftApConfiguration implements Parcelable {
          * @return Builder for chaining.
          *
          * @see #setShutdownTimeoutMillis(long)
-         *
-         * @hide
          */
         @NonNull
         @SystemApi
@@ -2036,8 +1963,6 @@ public final class SoftApConfiguration implements Parcelable {
          * @return Builder for chaining.
          *
          * @see #setAutoShutdownEnabled(boolean)
-         *
-         * @hide
          */
         @NonNull
         @SystemApi
@@ -2082,8 +2007,6 @@ public final class SoftApConfiguration implements Parcelable {
          *
          * @param enabled true for enabling the control by user, false otherwise.
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @NonNull
         @SystemApi
@@ -2110,8 +2033,6 @@ public final class SoftApConfiguration implements Parcelable {
          * <p>
          *
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @NonNull
         @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -2169,8 +2090,6 @@ public final class SoftApConfiguration implements Parcelable {
          * or {@link SoftApInfo#CHANNEL_WIDTH_320MHZ}
          *
          * @return builder for chaining
-         *
-         * @hide
          */
         @NonNull
         @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -2217,8 +2136,6 @@ public final class SoftApConfiguration implements Parcelable {
          * @param allowedClientList list of clients which are allowed to associate to the AP
          *                          without user pre-approval.
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @NonNull
         @SystemApi
@@ -2244,8 +2161,6 @@ public final class SoftApConfiguration implements Parcelable {
          *
          * @param blockedClientList list of clients which are not allowed to associate to the AP.
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @NonNull
         @SystemApi
@@ -2280,8 +2195,6 @@ public final class SoftApConfiguration implements Parcelable {
          * @return Builder for chaining.
          *
          * @see #setBssid(MacAddress)
-         *
-         * @hide
          */
         @RequiresApi(Build.VERSION_CODES.S)
         @NonNull
@@ -2324,8 +2237,6 @@ public final class SoftApConfiguration implements Parcelable {
          *
          * @param enable true to enable, false to disable.
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @RequiresApi(Build.VERSION_CODES.S)
         @NonNull
@@ -2354,8 +2265,6 @@ public final class SoftApConfiguration implements Parcelable {
          *
          * @param enable true to enable, false to disable.
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @RequiresApi(Build.VERSION_CODES.S)
         @NonNull
@@ -2384,8 +2293,6 @@ public final class SoftApConfiguration implements Parcelable {
          *
          * @param enable true to enable, false to disable.
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @RequiresApi(Build.VERSION_CODES.TIRAMISU)
         @NonNull
@@ -2403,9 +2310,8 @@ public final class SoftApConfiguration implements Parcelable {
          *
          * @param isUserConfigured true to user configuration, false otherwise.
          * @return Builder for chaining.
-         *
-         * @hide
          */
+        @Hide
         @NonNull
         public Builder setUserConfiguration(boolean isUserConfigured) {
             mIsUserConfiguration = isUserConfigured;
@@ -2432,8 +2338,6 @@ public final class SoftApConfiguration implements Parcelable {
          * @return Builder for chaining.
          *
          * @see #setBridgedModeOpportunisticShutdownEnabled(boolean)
-         *
-         * @hide
          */
         @RequiresApi(Build.VERSION_CODES.TIRAMISU)
         @NonNull
@@ -2452,8 +2356,8 @@ public final class SoftApConfiguration implements Parcelable {
 
         /**
          * @param mac persistent randomized MacAddress generated by the frameworks.
-         * @hide
          */
+        @Hide
         @NonNull
         public Builder setRandomizedMacAddress(@NonNull MacAddress mac) {
             if (mac == null) {
@@ -2470,8 +2374,6 @@ public final class SoftApConfiguration implements Parcelable {
          * @param vendorData List of {@link OuiKeyedData} containing the vendor-provided
          *     configuration data. Note that multiple elements with the same OUI are allowed.
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
         @FlaggedApi(Flags.FLAG_ANDROID_V_WIFI_API)
@@ -2496,8 +2398,6 @@ public final class SoftApConfiguration implements Parcelable {
          *
          * @param isClientIsolationEnabled true when enabling client isolation.
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @FlaggedApi(Flags.FLAG_AP_ISOLATE)
         @RequiresApi(Build.VERSION_CODES.BAKLAVA)
@@ -2517,8 +2417,6 @@ public final class SoftApConfiguration implements Parcelable {
          *
          * @param isBandOptimizationEnabled true when enabling band settings optimization.
          * @return Builder for chaining.
-         *
-         * @hide
          */
         @FlaggedApi(Flags.FLAG_BAND_OPTIMIZATION_CONTROL)
         @NonNull

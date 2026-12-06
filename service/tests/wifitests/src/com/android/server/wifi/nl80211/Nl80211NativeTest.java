@@ -70,16 +70,21 @@ import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.content.res.Resources;
 import android.net.MacAddress;
+import android.net.wifi.IWifiScanResultInterceptor;
 import android.net.wifi.ScanResult;
 import android.net.wifi.SoftApInfo;
+import android.net.wifi.TxPacketCounters;
 import android.net.wifi.WifiAnnotations;
 import android.net.wifi.WifiContext;
+import android.net.wifi.WifiScanResultInterceptor;
 import android.net.wifi.WifiScanner;
+import android.net.wifi.WifiSsid;
 import android.net.wifi.nl80211.NativeWifiClient;
 import android.net.wifi.nl80211.WifiNl80211Manager;
 import android.os.Bundle;
@@ -87,14 +92,17 @@ import android.os.Handler;
 
 import androidx.test.filters.SmallTest;
 
+import com.android.dx.mockito.inline.extended.ExtendedMockito;
 import com.android.modules.utils.build.SdkLevel;
 import com.android.net.module.util.netlink.StructNlAttr;
 import com.android.net.module.util.netlink.StructNlMsgHdr;
 import com.android.server.wifi.Clock;
 import com.android.server.wifi.SelfRecovery;
+import com.android.server.wifi.WifiChipStats;
 import com.android.server.wifi.WifiInjector;
 import com.android.server.wifi.WifiThreadRunner;
 import com.android.server.wifi.util.NetdWrapper;
+import com.android.wifi.flags.Flags;
 import com.android.wifi.resources.R;
 
 import org.junit.Before;
@@ -102,6 +110,7 @@ import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.mockito.MockitoSession;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -175,6 +184,8 @@ public class Nl80211NativeTest {
     Nl80211Native.CountryCodeChangedListener mCountryCodeChangedListener;
     @Mock
     Runnable mDeathEventHandler;
+    @Mock
+    IWifiScanResultInterceptor mScanResultInterceptor;
 
     ArgumentCaptor<Nl80211BroadcastMonitor.Nl80211BroadcastCallback>
             mNl80211BroadcastCallbackCaptor =
@@ -194,6 +205,7 @@ public class Nl80211NativeTest {
         when(mContext.getResources()).thenReturn(mResources);
         when(mClock.getWallClockMillis()).thenReturn(TEST_START_TIME_MS);
         when(mWifiThreadRunner.getHandler()).thenReturn(mWifiHandler);
+        when(mWifiInjector.getScanResultInterceptor()).thenReturn(mScanResultInterceptor);
     }
 
     private Nl80211Native initNl80211Native(boolean useWificond) {
@@ -601,6 +613,138 @@ public class Nl80211NativeTest {
     }
 
     @Test
+    public void testBroadcastEvent_onAssociate_successMlo() {
+        byte[] mldBssid = new byte[] {
+                (byte) 0x02, (byte) 0x03, (byte) 0x04, (byte) 0x05, (byte) 0x06, (byte) 0x07 };
+
+        NativeScanResult scanResult = new NativeScanResult();
+        // In MLO scan results, the BSSID of the scanned BSS is an individual link BSSID,
+        // NOT the MLD address
+        scanResult.bssid = TEST_BSSID; // e.g., Link 1 BSSID
+        scanResult.frequency = TEST_FREQ;
+        scanResult.associated = true;
+        // Pack Multi-Link IE inside scan result infoElements
+        scanResult.infoElement = new byte[] {
+                (byte) 0xff, // EID_EXTENSION_PRESENT
+                (byte) 11,   // Element length (1 byte eidExt + 10 bytes MLO data)
+                (byte) 0x6b, // EID_EXT_MULTI_LINK
+                (byte) 0x10, // Link ID Info Present = true
+                (byte) 0x00,
+                (byte) 0x08, // Common Info Length = 8
+                (byte) 0x02, (byte) 0x03, (byte) 0x04, (byte) 0x05, (byte) 0x06, (byte) 0x07,
+                // AP MLD MAC Address (matches mldBssid)
+                (byte) 0x00  // Link ID = 0
+        };
+
+        when(mNl80211Utils.getScanResults(CLIENT_IFACE_NAME)).thenReturn(List.of(scanResult));
+
+        com.android.server.wifi.ActiveModeWarden activeModeWarden =
+                mock(com.android.server.wifi.ActiveModeWarden.class);
+        android.net.wifi.WifiInfo wifiInfo = mock(android.net.wifi.WifiInfo.class);
+        android.net.wifi.MloLink mloLink = new android.net.wifi.MloLink();
+        mloLink.setApMacAddress(MacAddress.fromBytes(TEST_BSSID));
+        mloLink.setLinkId(0);
+        when(mWifiInjector.getActiveModeWarden()).thenReturn(activeModeWarden);
+        when(activeModeWarden.getConnectionInfo()).thenReturn(wifiInfo);
+        when(wifiInfo.getAffiliatedMloLinks()).thenReturn(List.of(mloLink));
+
+        GenericNetlinkMsg associateMsg = mock(GenericNetlinkMsg.class);
+        when(associateMsg.getAttributeValueAsInteger(NL80211_ATTR_IFINDEX))
+                .thenReturn(CLIENT_IFACE_INDEX);
+        // The netlink association event reports the AP MLD MAC address
+        when(associateMsg.getAttributeValueAsByteArray(NL80211_ATTR_MAC))
+                .thenReturn(mldBssid);
+        when(associateMsg.getAttributeValueAsShort(
+                eq(NetlinkConstants.NL80211_ATTR_STATUS_CODE)))
+                .thenReturn((short) 0);
+
+        // Because of MLO lookup capability, getAssociatedFreqMhz should match scanResult
+        // through MLO IE and map the MLD MAC address to the matching associated link's frequency.
+        testAssociationEvent(NetlinkConstants.NL80211_CMD_ASSOCIATE, associateMsg,
+                /* expectSuccess */ true, mldBssid, scanResult.frequency);
+    }
+
+    @Test
+    public void testBroadcastEvent_onConnect_success_withMloMldMacAddress() {
+        byte[] testMldBssid = new byte[] {
+                (byte) 0x02, (byte) 0x03, (byte) 0x04, (byte) 0x05, (byte) 0x06, (byte) 0x08 };
+
+        NativeScanResult scanResult = new NativeScanResult();
+        scanResult.bssid = TEST_BSSID;
+        scanResult.frequency = TEST_FREQ;
+        scanResult.associated = true;
+        scanResult.infoElement = new byte[] {
+                (byte) 0xff, // EID_EXTENSION_PRESENT
+                (byte) 11,   // Element length (1 byte eidExt + 10 bytes MLO data)
+                (byte) 0x6b, // EID_EXT_MULTI_LINK
+                (byte) 0x10, // Link ID Info Present = true
+                (byte) 0x00,
+                (byte) 0x08, // Common Info Length = 8
+                (byte) 0x02, (byte) 0x03, (byte) 0x04, (byte) 0x05, (byte) 0x06, (byte) 0x08,
+                // AP MLD MAC Address (matches testMldBssid)
+                (byte) 0x00  // Link ID = 0
+        };
+
+        when(mNl80211Utils.getScanResults(CLIENT_IFACE_NAME)).thenReturn(List.of(scanResult));
+
+        com.android.server.wifi.ActiveModeWarden activeModeWarden =
+                mock(com.android.server.wifi.ActiveModeWarden.class);
+        android.net.wifi.WifiInfo wifiInfo = mock(android.net.wifi.WifiInfo.class);
+        when(mWifiInjector.getActiveModeWarden()).thenReturn(activeModeWarden);
+        when(activeModeWarden.getConnectionInfo()).thenReturn(wifiInfo);
+        when(wifiInfo.getAffiliatedMloLinks()).thenReturn(List.of());
+
+        GenericNetlinkMsg connectMsg = mock(GenericNetlinkMsg.class);
+        when(connectMsg.getAttributeValueAsInteger(NL80211_ATTR_IFINDEX))
+                .thenReturn(CLIENT_IFACE_INDEX);
+        when(connectMsg.getAttributeValueAsByteArray(NL80211_ATTR_MAC))
+                .thenReturn(testMldBssid);
+        when(connectMsg.getAttributeValueAsShort(eq(NetlinkConstants.NL80211_ATTR_STATUS_CODE)))
+                .thenReturn((short) 0);
+
+        testAssociationEvent(NetlinkConstants.NL80211_CMD_CONNECT, connectMsg,
+                /* expectSuccess */ true, testMldBssid, scanResult.frequency);
+    }
+
+    @Test
+    public void testBroadcastEvent_onConnect_malformedMloMldMacAddress_doesNotCrash() {
+        byte[] testMldBssid = new byte[] {
+                (byte) 0x02, (byte) 0x03, (byte) 0x04, (byte) 0x05, (byte) 0x06, (byte) 0x08 };
+
+        NativeScanResult scanResult = new NativeScanResult();
+        scanResult.bssid = TEST_BSSID;
+        scanResult.frequency = TEST_FREQ;
+        scanResult.associated = true;
+        // Truncated/corrupted Multi-Link IE
+        scanResult.infoElement = new byte[] {
+                (byte) 0xff, // EID_EXTENSION_PRESENT
+                (byte) 2,    // Element length
+                (byte) 0x6b, // EID_EXT_MULTI_LINK
+                (byte) 0x10  // Truncated data
+        };
+
+        when(mNl80211Utils.getScanResults(CLIENT_IFACE_NAME)).thenReturn(List.of(scanResult));
+
+        com.android.server.wifi.ActiveModeWarden activeModeWarden =
+                mock(com.android.server.wifi.ActiveModeWarden.class);
+        android.net.wifi.WifiInfo wifiInfo = mock(android.net.wifi.WifiInfo.class);
+        when(mWifiInjector.getActiveModeWarden()).thenReturn(activeModeWarden);
+        when(activeModeWarden.getConnectionInfo()).thenReturn(wifiInfo);
+        when(wifiInfo.getAffiliatedMloLinks()).thenReturn(List.of());
+
+        GenericNetlinkMsg connectMsg = mock(GenericNetlinkMsg.class);
+        when(connectMsg.getAttributeValueAsInteger(NL80211_ATTR_IFINDEX))
+                .thenReturn(CLIENT_IFACE_INDEX);
+        when(connectMsg.getAttributeValueAsByteArray(NL80211_ATTR_MAC))
+                .thenReturn(testMldBssid);
+        when(connectMsg.getAttributeValueAsShort(eq(NetlinkConstants.NL80211_ATTR_STATUS_CODE)))
+                .thenReturn((short) 0);
+
+        testAssociationEvent(NetlinkConstants.NL80211_CMD_CONNECT, connectMsg,
+                /* expectSuccess */ true, testMldBssid, /* expectedFreqMhz */ 0);
+    }
+
+    @Test
     public void testBroadcastEvent_onConnect_failureStatusCode() {
         GenericNetlinkMsg connectMsg = mock(GenericNetlinkMsg.class);
         when(connectMsg.getAttributeValueAsInteger(NL80211_ATTR_IFINDEX))
@@ -812,6 +956,72 @@ public class Nl80211NativeTest {
         assertTrue(mDut.tearDownClientInterface(CLIENT_IFACE_NAME));
         assertEquals(0, mDut.getClientInterfaceInfos().size());
         assertNull(mDut.getClientInterfaceInfos().get(CLIENT_IFACE_NAME));
+    }
+
+    @Test
+    public void testIsGetChipStatsSupported_FailureCases_ReturnsUnknown() {
+        mDut = new Nl80211Native(mNl80211Proxy, mNl80211Utils, mNetdWrapper,
+                mWificondManager, mWifiInjector, false);
+        assertEquals(WifiChipStats.SupportStatus.UNKNOWN,
+                mDut.isGetChipStatsSupported(CLIENT_IFACE_NAME));
+
+        mDut = initNl80211Native(false);
+        assertEquals(WifiChipStats.SupportStatus.UNKNOWN, mDut.isGetChipStatsSupported(null));
+
+        when(mNl80211Utils.getWiphyIndex(CLIENT_IFACE_NAME)).thenReturn(-1);
+        assertEquals(WifiChipStats.SupportStatus.UNKNOWN,
+                mDut.isGetChipStatsSupported(CLIENT_IFACE_NAME));
+
+        when(mNl80211Utils.getWiphyIndex(CLIENT_IFACE_NAME)).thenReturn(WIPHY_INDEX_0);
+        when(mNl80211Utils.getWiphyInfo(WIPHY_INDEX_0)).thenReturn(null);
+        assertEquals(WifiChipStats.SupportStatus.UNKNOWN,
+                mDut.isGetChipStatsSupported(CLIENT_IFACE_NAME));
+    }
+
+    @Test
+    public void testIsGetChipStatsSupported_Supported_ReturnsSupported() {
+        mDut = initNl80211Native(false);
+        when(mNl80211Utils.getWiphyIndex(CLIENT_IFACE_NAME)).thenReturn(WIPHY_INDEX_0);
+        Nl80211Utils.WiphyFeatures features = new Nl80211Utils.WiphyFeatures.Builder()
+                .setSupportsGetChipStats(true)
+                .build();
+        Nl80211Utils.WiphyInfo wiphyInfo = new Nl80211Utils.WiphyInfo.Builder()
+                .setBandInfo(new Nl80211Utils.BandInfo.Builder().build())
+                .setScanCapabilities(mock(Nl80211Utils.ScanCapabilities.class))
+                .setWiphyFeatures(features)
+                .setDriverCapabilities(mock(Nl80211Utils.DriverCapabilities.class))
+                .build();
+        when(mNl80211Utils.getWiphyInfo(WIPHY_INDEX_0)).thenReturn(wiphyInfo);
+
+        assertEquals(WifiChipStats.SupportStatus.SUPPORTED,
+                mDut.isGetChipStatsSupported(CLIENT_IFACE_NAME));
+        // Second call should return from cache
+        assertEquals(WifiChipStats.SupportStatus.SUPPORTED,
+                mDut.isGetChipStatsSupported(CLIENT_IFACE_NAME));
+        verify(mNl80211Utils, times(1)).getWiphyInfo(WIPHY_INDEX_0);
+    }
+
+    @Test
+    public void testIsGetChipStatsSupported_NotSupported_ReturnsNotSupported() {
+        mDut = initNl80211Native(false);
+        when(mNl80211Utils.getWiphyIndex(CLIENT_IFACE_NAME)).thenReturn(WIPHY_INDEX_0);
+        Nl80211Utils.WiphyFeatures features = new Nl80211Utils.WiphyFeatures.Builder()
+                .setSupportsGetChipStats(false)
+                .build();
+        Nl80211Utils.WiphyInfo wiphyInfo = new Nl80211Utils.WiphyInfo.Builder()
+                .setBandInfo(new Nl80211Utils.BandInfo.Builder().build())
+                .setScanCapabilities(mock(Nl80211Utils.ScanCapabilities.class))
+                .setWiphyFeatures(features)
+                .setDriverCapabilities(mock(Nl80211Utils.DriverCapabilities.class))
+                .build();
+        when(mNl80211Utils.getWiphyInfo(WIPHY_INDEX_0)).thenReturn(wiphyInfo);
+
+        assertEquals(WifiChipStats.SupportStatus.NOT_SUPPORTED,
+                mDut.isGetChipStatsSupported(CLIENT_IFACE_NAME));
+        // Second call should return from cache
+        assertEquals(WifiChipStats.SupportStatus.NOT_SUPPORTED,
+                mDut.isGetChipStatsSupported(CLIENT_IFACE_NAME));
+        verify(mNl80211Utils, times(1)).getWiphyInfo(WIPHY_INDEX_0);
     }
 
     @Test
@@ -1358,6 +1568,35 @@ public class Nl80211NativeTest {
     }
 
     @Test
+    public void testStartScan_withScanMacRandomizationDisabled_doesNotSetRandomMacFlag() {
+        mDut = initNl80211Native(false);
+        Nl80211Utils.WiphyFeatures wiphyFeatures = new Nl80211Utils.WiphyFeatures.Builder()
+                .setSupportsRandomMacOneShotScan(true)
+                .build();
+        setupClientModeInterfaceForTest(WIPHY_INDEX_0, null, null, wiphyFeatures);
+        // Ensure the interface is not associated
+        mDut.getClientInterfaceInfos().get(CLIENT_IFACE_NAME).associated = false;
+
+        // Disable scan MAC randomization
+        mDut.setScanMacRandomizationEnabled(false);
+        int expectedScanFlags = 0; // No mac randomization
+
+        when(mNl80211Utils.triggerScan(
+                eq(CLIENT_IFACE_INDEX),
+                eq(expectedScanFlags),
+                any(), any(), any()))
+                .thenReturn(WifiScanner.REASON_SUCCEEDED);
+
+        mDut.startScan(CLIENT_IFACE_NAME, WifiScanner.SCAN_TYPE_LOW_LATENCY, null,
+                Collections.emptyList(), null);
+
+        verify(mNl80211Utils).triggerScan(
+                eq(CLIENT_IFACE_INDEX),
+                eq(expectedScanFlags),
+                any(), any(), any());
+    }
+
+    @Test
     public void testStartScan_with6GhzRnr_sets6GhzRnrFlag() {
         mDut = initNl80211Native(false);
         Nl80211Utils.WiphyFeatures wiphyFeatures = mock(Nl80211Utils.WiphyFeatures.class);
@@ -1843,7 +2082,7 @@ public class Nl80211NativeTest {
     }
 
     @Test
-    public void testStartPnoScan_addsDefaultFreqsIfManyNetworksWithoutFreqs() {
+    public void testStartPnoScan_networksWithoutFreqsAboveThreshold_scansForFreqs() {
         mDut = initNl80211Native(false);
         Nl80211Utils.BandInfo bandInfo = new Nl80211Utils.BandInfo.Builder()
                 .addBandCapabilities(NL80211_BAND_2GHZ, createBandCapabilities(NL80211_BAND_2GHZ,
@@ -1851,20 +2090,26 @@ public class Nl80211NativeTest {
                 .addBandCapabilities(NL80211_BAND_5GHZ, createBandCapabilities(NL80211_BAND_5GHZ,
                         5180, 5200, 5220))
                 .build();
-        setupClientModeInterfaceForTest(WIPHY_INDEX_0, bandInfo, null, null);
+        Nl80211Utils.ScanCapabilities scanCaps = new Nl80211Utils.ScanCapabilities.Builder()
+                .setMaxMatchSets(101)
+                .setMaxNumSchedScanSsids(2)
+                .build();
+        setupClientModeInterfaceForTest(WIPHY_INDEX_0, bandInfo, scanCaps, null);
 
+        // Set up pno networks just at the threshold for networks without freqs.
         List<PnoNetwork> pnoNetworks = new ArrayList<>();
-        // Add 4 networks without frequencies and 1 with frequencies.
-        for (int i = 0; i < 4; i++) {
-            PnoNetwork network = new PnoNetwork();
-            network.setSsid(("ssid" + i).getBytes());
-            network.setFrequenciesMhz(new int[0]); // No frequencies
-            pnoNetworks.add(network);
+        for (int i = 0; i < Nl80211Native.PERCENT_NETWORKS_WITH_FREQ_FOR_PNO_SCAN; i++) {
+            PnoNetwork networkWithoutFreq = new PnoNetwork();
+            networkWithoutFreq.setSsid(("ssid_without_freq_" + i).getBytes());
+            pnoNetworks.add(networkWithoutFreq);
         }
-        PnoNetwork networkWithFreq = new PnoNetwork();
-        networkWithFreq.setSsid("ssid_with_freq".getBytes());
-        networkWithFreq.setFrequenciesMhz(new int[]{5220});
-        pnoNetworks.add(networkWithFreq);
+        for (int i = 0; i < 100 - Nl80211Native.PERCENT_NETWORKS_WITH_FREQ_FOR_PNO_SCAN; i++) {
+            PnoNetwork networkWithFreq = new PnoNetwork();
+            networkWithFreq.setSsid(("ssid_with_freq_" + i).getBytes());
+            networkWithFreq.setFrequenciesMhz(new int[]{5220});
+            pnoNetworks.add(networkWithFreq);
+        }
+
         when(mPnoSettings.getPnoNetworks()).thenReturn(pnoNetworks);
         when(mPnoSettings.getIntervalMillis()).thenReturn(15000L);
         when(mPnoSettings.getMin2gRssiDbm()).thenReturn(-70);
@@ -1872,19 +2117,37 @@ public class Nl80211NativeTest {
         when(mPnoSettings.getScanIterations()).thenReturn(5);
         when(mPnoSettings.getScanIntervalMultiplier()).thenReturn(3);
 
+        // Only the match network freqs should be scanned for
         List<Integer> expectedFrequencies = new ArrayList<>();
-        expectedFrequencies.add(2412); // From PNO_SCAN_DEFAULT_FREQS_2G
-        expectedFrequencies.add(2417); // From PNO_SCAN_DEFAULT_FREQS_2G
-        expectedFrequencies.add(5180); // From PNO_SCAN_DEFAULT_FREQS_5G
-        expectedFrequencies.add(5200); // From PNO_SCAN_DEFAULT_FREQS_5G
         expectedFrequencies.add(5220); // From networkWithFreq
-
         when(mNl80211Utils.startPnoScan(
                 eq(CLIENT_IFACE_INDEX), any(), anyLong(), anyInt(), anyInt(), anyBoolean(),
                 anyBoolean(), anyBoolean(), any(), any(), eq(expectedFrequencies)))
                 .thenReturn(WifiScanner.REASON_SUCCEEDED);
 
         boolean result = mDut.startPnoScan(
+                CLIENT_IFACE_NAME, mPnoSettings, mExecutor, mPnoScanRequestCallback);
+
+        assertTrue(result);
+        verify(mNl80211Utils).startPnoScan(
+                eq(CLIENT_IFACE_INDEX), any(), anyLong(), anyInt(), anyInt(), anyBoolean(),
+                anyBoolean(), anyBoolean(), any(), any(), eq(new ArrayList<>(expectedFrequencies)));
+
+        // Add a hidden network without freq to tip the count above the threshold.
+        PnoNetwork hiddenNetworkWithoutFreq = new PnoNetwork();
+        hiddenNetworkWithoutFreq.setSsid("hidden_without_freq".getBytes());
+        hiddenNetworkWithoutFreq.setHidden(true);
+        pnoNetworks.add(hiddenNetworkWithoutFreq);
+
+        // Now both match and default network freqs should be scanned for
+        expectedFrequencies = new ArrayList<>();
+        expectedFrequencies.add(2412); // From PNO_SCAN_DEFAULT_FREQS_2G
+        expectedFrequencies.add(2417); // From PNO_SCAN_DEFAULT_FREQS_2G
+        expectedFrequencies.add(5180); // From PNO_SCAN_DEFAULT_FREQS_5G
+        expectedFrequencies.add(5200); // From PNO_SCAN_DEFAULT_FREQS_5G
+        expectedFrequencies.add(5220); // From networkWithFreq
+
+        result = mDut.startPnoScan(
                 CLIENT_IFACE_NAME, mPnoSettings, mExecutor, mPnoScanRequestCallback);
 
         assertTrue(result);
@@ -2194,6 +2457,152 @@ public class Nl80211NativeTest {
 
         assertNull(result);
         verify(mNl80211Utils, never()).getStationInfo(anyInt(), any());
+    }
+
+    /** Test that getTxPacketCounters calls wificond when it is enabled. */
+    @Test
+    public void testGetTxPacketCounters_useWificondEnabled_callsWificond() {
+        mDut = initNl80211Native(true);
+        int expectedTxSucceeded = 100;
+        int expectedTxFailed = 10;
+        WifiNl80211Manager.TxPacketCounters wificondCounters =
+                new WifiNl80211Manager.TxPacketCounters(expectedTxSucceeded, expectedTxFailed);
+        when(mWificondManager.getTxPacketCounters(CLIENT_IFACE_NAME)).thenReturn(wificondCounters);
+
+        TxPacketCounters result = mDut.getTxPacketCounters(CLIENT_IFACE_NAME);
+
+        assertNotNull(result);
+        verify(mWificondManager).getTxPacketCounters(CLIENT_IFACE_NAME);
+        assertEquals(expectedTxSucceeded, result.getTxPacketSucceeded());
+        assertEquals(expectedTxFailed, result.getTxPacketFailed());
+    }
+
+    /** Test that getTxPacketCounters returns the expected result via nl80211. */
+    @Test
+    public void testGetTxPacketCounters_success() {
+        mDut = initNl80211Native(false);
+        setupClientModeInterfaceForTest(WIPHY_INDEX_0, null, null, null);
+        Nl80211Native.ClientInterfaceInfo clientIfaceInfo =
+                mDut.getClientInterfaceInfos().get(CLIENT_IFACE_NAME);
+        clientIfaceInfo.associated = true;
+        clientIfaceInfo.associatedBssid = TEST_BSSID;
+        Nl80211Utils.StationInfo stationInfo = new Nl80211Utils.StationInfo.Builder()
+                .setTxPackets(100)
+                .setTxFailed(10)
+                .build();
+        when(mNl80211Utils.getStationInfo(
+                eq(CLIENT_IFACE_INDEX), eq(clientIfaceInfo.associatedBssid)))
+                .thenReturn(stationInfo);
+
+        TxPacketCounters result = mDut.getTxPacketCounters(CLIENT_IFACE_NAME);
+
+        assertNotNull(result);
+        assertEquals(stationInfo.txPackets, result.getTxPacketSucceeded());
+        assertEquals(stationInfo.txFailed, result.getTxPacketFailed());
+        verify(mNl80211Utils).getStationInfo(eq(CLIENT_IFACE_INDEX),
+                eq(clientIfaceInfo.associatedBssid));
+    }
+
+    /** Test that getTxPacketCounters returns null when not associated. */
+    @Test
+    public void testGetTxPacketCounters_notAssociated() {
+        mDut = initNl80211Native(false);
+        setupClientModeInterfaceForTest(WIPHY_INDEX_0, null, null, null);
+        Nl80211Native.ClientInterfaceInfo clientIfaceInfo =
+                mDut.getClientInterfaceInfos().get(CLIENT_IFACE_NAME);
+        clientIfaceInfo.associated = false;
+
+        TxPacketCounters result = mDut.getTxPacketCounters(CLIENT_IFACE_NAME);
+
+        assertNull(result);
+        verify(mNl80211Utils, never()).getStationInfo(anyInt(), any());
+    }
+
+    /** Test that getTxPacketCounters returns null when wificond returns null. */
+    @Test
+    public void testGetTxPacketCounters_useWificondEnabled_wificondNull_returnsNull() {
+        mDut = initNl80211Native(true);
+        when(mWificondManager.getTxPacketCounters(CLIENT_IFACE_NAME)).thenReturn(null);
+
+        TxPacketCounters result = mDut.getTxPacketCounters(CLIENT_IFACE_NAME);
+
+        assertNull(result);
+        verify(mWificondManager).getTxPacketCounters(CLIENT_IFACE_NAME);
+    }
+
+    /** Test that getTxPacketCounters returns null when ifaceName is null. */
+    @Test
+    public void testGetTxPacketCounters_nullIfaceName_returnsNull() {
+        mDut = initNl80211Native(false);
+        // Ensure initialized to pass the first check
+        setupClientModeInterfaceForTest(WIPHY_INDEX_0, null, null, null);
+
+        TxPacketCounters result = mDut.getTxPacketCounters(null);
+
+        assertNull(result);
+        verify(mNl80211Utils, never()).getStationInfo(anyInt(), any());
+    }
+
+    /** Test that getTxPacketCounters returns null when Nl80211Native is not initialized. */
+    @Test
+    public void testGetTxPacketCounters_notInitialized_returnsNull() {
+        // Construct without calling initialize()
+        Nl80211Native nl80211Native = new Nl80211Native(mNl80211Proxy, mNl80211Utils, mNetdWrapper,
+                mWificondManager, mWifiInjector, false);
+
+        TxPacketCounters result = nl80211Native.getTxPacketCounters(CLIENT_IFACE_NAME);
+
+        assertNull(result);
+        verify(mNl80211Utils, never()).getStationInfo(anyInt(), any());
+    }
+
+    /** Test that getTxPacketCounters returns null when interface is not found. */
+    @Test
+    public void testGetTxPacketCounters_interfaceNotFound_returnsNull() {
+        mDut = initNl80211Native(false);
+        setupClientModeInterfaceForTest(WIPHY_INDEX_0, null, null, null);
+
+        TxPacketCounters result = mDut.getTxPacketCounters("non-existent-iface");
+
+        assertNull(result);
+        verify(mNl80211Utils, never()).getStationInfo(anyInt(), any());
+    }
+
+    /** Test that getTxPacketCounters returns null when associated BSSID is null. */
+    @Test
+    public void testGetTxPacketCounters_associatedBssidNull_returnsNull() {
+        mDut = initNl80211Native(false);
+        setupClientModeInterfaceForTest(WIPHY_INDEX_0, null, null, null);
+        Nl80211Native.ClientInterfaceInfo clientIfaceInfo =
+                mDut.getClientInterfaceInfos().get(CLIENT_IFACE_NAME);
+        clientIfaceInfo.associated = true;
+        clientIfaceInfo.associatedBssid = null;
+
+        TxPacketCounters result = mDut.getTxPacketCounters(CLIENT_IFACE_NAME);
+
+        assertNull(result);
+        verify(mNl80211Utils, never()).getStationInfo(anyInt(), any());
+    }
+
+    /** Test that getTxPacketCounters returns null when getStationInfo fails. */
+    @Test
+    public void testGetTxPacketCounters_getStationInfoFailure_returnsNull() {
+        mDut = initNl80211Native(false);
+        setupClientModeInterfaceForTest(WIPHY_INDEX_0, null, null, null);
+        Nl80211Native.ClientInterfaceInfo clientIfaceInfo =
+                mDut.getClientInterfaceInfos().get(CLIENT_IFACE_NAME);
+        clientIfaceInfo.associated = true;
+        clientIfaceInfo.associatedBssid = TEST_BSSID;
+
+        when(mNl80211Utils.getStationInfo(
+                eq(CLIENT_IFACE_INDEX), eq(clientIfaceInfo.associatedBssid)))
+                .thenReturn(null);
+
+        TxPacketCounters result = mDut.getTxPacketCounters(CLIENT_IFACE_NAME);
+
+        assertNull(result);
+        verify(mNl80211Utils).getStationInfo(eq(CLIENT_IFACE_INDEX),
+                eq(clientIfaceInfo.associatedBssid));
     }
 
     @Test
@@ -3341,5 +3750,336 @@ public class Nl80211NativeTest {
                     .setFrequencyMhz(freq).build());
         }
         return builder.build();
+    }
+
+
+
+    @Test
+    public void testGetScanResults_interceptorEnabled_wificond_noIntercept() throws Exception {
+        mDut = initNl80211Native(true);
+        MockitoSession session = ExtendedMockito.mockitoSession()
+                .mockStatic(Flags.class, withSettings().lenient())
+                .startMocking();
+        try {
+            when(Flags.wificondReplacementApis()).thenReturn(true);
+
+            // Setup mock results from wificond
+            android.net.wifi.nl80211.NativeScanResult wificondResult =
+                    new android.net.wifi.nl80211.NativeScanResult();
+            wificondResult.ssid = new byte[]{'o', 'r', 'i', 'g'};
+            wificondResult.bssid = TEST_BSSID;
+            wificondResult.frequency = TEST_FREQ;
+            when(mWificondManager.getScanResults(
+                    CLIENT_IFACE_NAME, Nl80211Native.SCAN_TYPE_SINGLE_SCAN))
+                    .thenReturn(List.of(wificondResult));
+
+            // Call getScanResults
+            List<NativeScanResult> finalResults = mDut.getScanResults(
+                    CLIENT_IFACE_NAME, Nl80211Native.SCAN_TYPE_SINGLE_SCAN);
+
+            // Verify original results returned (not intercepted)
+            assertNotNull(finalResults);
+            assertEquals(1, finalResults.size());
+            assertArrayEquals(wificondResult.ssid, finalResults.get(0).ssid);
+
+            // Verify interceptor was NOT called
+            verify(mScanResultInterceptor, never()).interceptScanResults(any(), any());
+
+        } finally {
+            session.finishMocking();
+        }
+    }
+
+    @Test
+    public void testGetScanResults_interceptorEnabled_nativePath() throws Exception {
+        mDut = initNl80211Native(false);
+        MockitoSession session = ExtendedMockito.mockitoSession()
+                .mockStatic(Flags.class, withSettings().lenient())
+                .startMocking();
+        try {
+            when(Flags.wificondReplacementApis()).thenReturn(true);
+
+            // 1. Setup interface and start scan to store params
+            Nl80211Utils.ScanCapabilities scanCapabilities =
+                    new Nl80211Utils.ScanCapabilities.Builder()
+                            .setMaxNumScanSsids(10)
+                            .build();
+            setupClientModeInterfaceForTest(WIPHY_INDEX_0, null, scanCapabilities, null);
+
+            Bundle extraParams = new Bundle();
+            extraParams.putString("test_key", "test_value");
+            when(mNl80211Utils.triggerScan(eq(CLIENT_IFACE_INDEX), anyInt(), any(), any(), any()))
+                    .thenReturn(WifiScanner.REASON_SUCCEEDED);
+
+            int startScanResult = mDut.startScan(
+                    CLIENT_IFACE_NAME,
+                    WifiScanner.SCAN_TYPE_HIGH_ACCURACY,
+                    Set.of(2412),
+                    List.of(new byte[]{'h', 'i'}),
+                    extraParams);
+            assertEquals(WifiScanner.REASON_SUCCEEDED, startScanResult);
+
+            // 2. Setup mock results from native utils
+            List<NativeScanResult> nativeResults = new ArrayList<>();
+            NativeScanResult nativeResult = new NativeScanResult();
+            nativeResult.ssid = new byte[]{'o', 'r', 'i', 'g'};
+            nativeResult.bssid = TEST_BSSID;
+            nativeResult.frequency = TEST_FREQ;
+            nativeResults.add(nativeResult);
+            when(mNl80211Utils.getScanResults(eq(CLIENT_IFACE_NAME)))
+                    .thenReturn(nativeResults);
+
+            // 3. Setup mock interceptor behavior
+            android.net.wifi.nl80211.NativeScanResult interceptedResult =
+                    new android.net.wifi.nl80211.NativeScanResult();
+            interceptedResult.ssid = new byte[]{'i', 'n', 't', 'e', 'r'};
+            interceptedResult.bssid = TEST_BSSID_2;
+            interceptedResult.frequency = TEST_FREQ_2;
+
+            ArgumentCaptor<List<android.net.wifi.nl80211.NativeScanResult>> resultsCaptor =
+                    ArgumentCaptor.forClass(List.class);
+            ArgumentCaptor<Bundle> paramsCaptor = ArgumentCaptor.forClass(Bundle.class);
+
+            when(mScanResultInterceptor.interceptScanResults(
+                    resultsCaptor.capture(), paramsCaptor.capture()))
+                    .thenReturn(List.of(interceptedResult));
+
+            // 4. Call getScanResults
+            List<NativeScanResult> finalResults = mDut.getScanResults(
+                    CLIENT_IFACE_NAME, Nl80211Native.SCAN_TYPE_SINGLE_SCAN);
+
+            // 5. Verify that getScanResults returns the intercepted scan results and not the
+            // original results returned by native wificond.
+            assertNotNull(finalResults);
+            assertEquals(1, finalResults.size());
+            assertArrayEquals(interceptedResult.ssid, finalResults.get(0).ssid);
+            assertArrayEquals(interceptedResult.bssid, finalResults.get(0).bssid);
+            assertEquals(interceptedResult.frequency, finalResults.get(0).frequency);
+
+            // Verify interceptor was called with original results and correct params
+            assertEquals(1, resultsCaptor.getValue().size());
+            assertArrayEquals(nativeResult.ssid, resultsCaptor.getValue().get(0).ssid);
+
+            Bundle capturedParams = paramsCaptor.getValue();
+            assertNotNull(capturedParams);
+            assertEquals("test_value", capturedParams.getString("test_key"));
+            List<WifiSsid> capturedHiddenSsids =
+                    SdkLevel.isAtLeastT()
+                            ? capturedParams.getParcelableArrayList(
+                                    WifiScanResultInterceptor.EXTRA_SCANNING_PARAM_HIDDEN_SSIDS,
+                                    WifiSsid.class)
+                            : capturedParams.getParcelableArrayList(
+                                    WifiScanResultInterceptor.EXTRA_SCANNING_PARAM_HIDDEN_SSIDS);
+            assertNotNull(capturedHiddenSsids);
+            assertEquals(1, capturedHiddenSsids.size());
+            assertArrayEquals(new byte[]{'h', 'i'}, capturedHiddenSsids.get(0).getBytes());
+
+        } finally {
+            session.finishMocking();
+        }
+    }
+
+    @Test
+    public void testGetScanResults_pnoInterceptorEnabled_nativePath() throws Exception {
+        mDut = initNl80211Native(false);
+        MockitoSession session = ExtendedMockito.mockitoSession()
+                .mockStatic(Flags.class, withSettings().lenient())
+                .startMocking();
+        try {
+            when(Flags.wificondReplacementApis()).thenReturn(true);
+
+            // 1. Setup native interface PNO support
+            Nl80211Utils.ScanCapabilities scanCapabilities =
+                    new Nl80211Utils.ScanCapabilities.Builder()
+                            .setMaxNumScanSsids(0)
+                            .setMaxNumSchedScanSsids(1)
+                            .setMaxMatchSets(1)
+                            .setMaxNumScanPlans(2)
+                            .setMaxScanPlanIntervalSeconds(10)
+                            .setMaxScanPlanIterations(3)
+                            .build();
+            Nl80211Utils.WiphyFeatures wiphyFeatures =
+                    new Nl80211Utils.WiphyFeatures.Builder()
+                            .setSupportsRandomMacSchedScan(true)
+                            .setSupportsLowPowerOneShotScan(true)
+                            .setSupportsExtSchedScanRelativeRssi(true)
+                            .build();
+            Nl80211Utils.WiphyInfo wiphyInfo = new Nl80211Utils.WiphyInfo.Builder()
+                    .setBandInfo(new Nl80211Utils.BandInfo.Builder().build())
+                    .setScanCapabilities(scanCapabilities)
+                    .setWiphyFeatures(wiphyFeatures)
+                    .setDriverCapabilities(mock(Nl80211Utils.DriverCapabilities.class))
+                    .build();
+
+            setupClientModeInterfaceForTest(WIPHY_INDEX_0, wiphyInfo.bandInfo, scanCapabilities,
+                    wiphyFeatures);
+
+            // 2. Setup PnoSettings and start PnoScan
+            com.android.server.wifi.nl80211.PnoNetwork pnoNetwork =
+                    new com.android.server.wifi.nl80211.PnoNetwork();
+            pnoNetwork.setHidden(true);
+            pnoNetwork.setSsid("test-ssid".getBytes());
+            pnoNetwork.setFrequenciesMhz(new int[]{2412});
+
+            com.android.server.wifi.nl80211.PnoSettings serverPnoSettings =
+                    new com.android.server.wifi.nl80211.PnoSettings();
+            serverPnoSettings.setPnoNetworks(List.of(pnoNetwork));
+
+            when(mNl80211Utils.startPnoScan(
+                    anyInt(), any(), anyLong(), anyInt(), anyInt(), anyBoolean(), anyBoolean(),
+                    anyBoolean(), any(), any(), any()))
+                    .thenReturn(WifiScanner.REASON_SUCCEEDED);
+
+            assertTrue(mDut.startPnoScan(
+                    CLIENT_IFACE_NAME, serverPnoSettings, mExecutor, mPnoScanRequestCallback));
+
+            // 3. Setup mock results from native utils
+            List<NativeScanResult> nativeResults = new ArrayList<>();
+            NativeScanResult nativeResult = new NativeScanResult();
+            nativeResult.ssid = new byte[]{'o', 'r', 'i', 'g'};
+            nativeResult.bssid = TEST_BSSID;
+            nativeResult.frequency = TEST_FREQ;
+            nativeResults.add(nativeResult);
+            when(mNl80211Utils.getScanResults(eq(CLIENT_IFACE_NAME)))
+                    .thenReturn(nativeResults);
+
+            // 4. Setup mock interceptor behavior
+            android.net.wifi.nl80211.NativeScanResult interceptedResult =
+                    new android.net.wifi.nl80211.NativeScanResult();
+            interceptedResult.ssid = new byte[]{'i', 'n', 't', 'e', 'r'};
+            interceptedResult.bssid = TEST_BSSID_2;
+            interceptedResult.frequency = TEST_FREQ_2;
+
+            ArgumentCaptor<List<android.net.wifi.nl80211.NativeScanResult>> resultsCaptor =
+                    ArgumentCaptor.forClass(List.class);
+            ArgumentCaptor<Bundle> paramsCaptor = ArgumentCaptor.forClass(Bundle.class);
+
+            when(mScanResultInterceptor.interceptScanResults(
+                    resultsCaptor.capture(), paramsCaptor.capture()))
+                    .thenReturn(List.of(interceptedResult));
+
+            // 5. Call getScanResults with SCAN_TYPE_PNO_SCAN
+            List<NativeScanResult> finalResults = mDut.getScanResults(
+                    CLIENT_IFACE_NAME, Nl80211Native.SCAN_TYPE_PNO_SCAN);
+
+            // 6. Verify that getScanResults returns the intercepted PNO scan results and not
+            // the original results returned by native wificond.
+            assertNotNull(finalResults);
+            assertEquals(1, finalResults.size());
+            assertArrayEquals(interceptedResult.ssid, finalResults.get(0).ssid);
+            assertArrayEquals(interceptedResult.bssid, finalResults.get(0).bssid);
+            assertEquals(interceptedResult.frequency, finalResults.get(0).frequency);
+
+            // Verify interceptor was called with original results and correct params
+            assertEquals(1, resultsCaptor.getValue().size());
+            assertArrayEquals(nativeResult.ssid, resultsCaptor.getValue().get(0).ssid);
+
+            Bundle capturedParams = paramsCaptor.getValue();
+            assertNotNull(capturedParams);
+            android.net.wifi.nl80211.PnoSettings capturedPnoSettings =
+                    SdkLevel.isAtLeastT()
+                            ? capturedParams.getParcelable(
+                                    WifiScanResultInterceptor.EXTRA_PNO_SETTINGS,
+                                    android.net.wifi.nl80211.PnoSettings.class)
+                            : capturedParams.getParcelable(
+                                    WifiScanResultInterceptor.EXTRA_PNO_SETTINGS);
+            assertNotNull(capturedPnoSettings);
+            assertEquals(1, capturedPnoSettings.getPnoNetworks().size());
+            assertArrayEquals("test-ssid".getBytes(),
+                    capturedPnoSettings.getPnoNetworks().get(0).getSsid());
+
+        } finally {
+            session.finishMocking();
+        }
+    }
+
+    @Test
+    public void testGetScanResults_flagDisabled_returnsOriginalResults() throws Exception {
+        mDut = initNl80211Native(false); // Use native path
+        MockitoSession session = ExtendedMockito.mockitoSession()
+                .mockStatic(Flags.class, withSettings().lenient())
+                .startMocking();
+        try {
+            when(Flags.wificondReplacementApis()).thenReturn(false);
+
+            // Setup native interface
+            Nl80211Utils.ScanCapabilities scanCapabilities =
+                    new Nl80211Utils.ScanCapabilities.Builder()
+                            .setMaxNumScanSsids(10)
+                            .build();
+            setupClientModeInterfaceForTest(WIPHY_INDEX_0, null, scanCapabilities, null);
+
+            // Setup mock results from native utils
+            List<NativeScanResult> nativeResults = new ArrayList<>();
+            NativeScanResult nativeResult = new NativeScanResult();
+            nativeResult.ssid = new byte[]{'o', 'r', 'i', 'g'};
+            nativeResult.bssid = TEST_BSSID;
+            nativeResult.frequency = TEST_FREQ;
+            nativeResults.add(nativeResult);
+            when(mNl80211Utils.getScanResults(eq(CLIENT_IFACE_NAME)))
+                    .thenReturn(nativeResults);
+
+            // Call getScanResults
+            List<NativeScanResult> finalResults = mDut.getScanResults(
+                    CLIENT_IFACE_NAME, Nl80211Native.SCAN_TYPE_SINGLE_SCAN);
+
+            // Verify that original scan results are returned directly because the
+            // wifiScanResultInterceptor flag is disabled.
+            assertNotNull(finalResults);
+            assertEquals(1, finalResults.size());
+            assertArrayEquals(nativeResult.ssid, finalResults.get(0).ssid);
+
+            // Verify interceptor was NOT called
+            verify(mScanResultInterceptor, never()).interceptScanResults(any(), any());
+
+        } finally {
+            session.finishMocking();
+        }
+    }
+
+    @Test
+    public void testSetBeaconMissTimeoutSeconds() {
+        mDut = initNl80211Native(false);
+        setupClientModeInterfaceForTest(WIPHY_INDEX_0, null, null, null);
+        when(mNl80211Utils.setBeaconMissTimeoutSeconds(CLIENT_IFACE_INDEX, 6)).thenReturn(true);
+        assertTrue(mDut.setBeaconMissTimeoutSeconds(CLIENT_IFACE_NAME, 6));
+        verify(mNl80211Utils).setBeaconMissTimeoutSeconds(CLIENT_IFACE_INDEX, 6);
+    }
+
+    @Test
+    public void testSetBeaconMissTimeoutSeconds_nullIfaceName() {
+        mDut = initNl80211Native(false);
+        assertFalse(mDut.setBeaconMissTimeoutSeconds(null, 6));
+        verify(mNl80211Utils, never()).setBeaconMissTimeoutSeconds(anyInt(), anyInt());
+    }
+
+    @Test
+    public void testSetBeaconMissTimeoutSeconds_noInterfaceInfo() {
+        mDut = initNl80211Native(false);
+        assertFalse(mDut.setBeaconMissTimeoutSeconds(CLIENT_IFACE_NAME, 6));
+        verify(mNl80211Utils, never()).setBeaconMissTimeoutSeconds(anyInt(), anyInt());
+    }
+
+    @Test
+    public void testGetBeaconMissTimeoutSeconds() {
+        mDut = initNl80211Native(false);
+        setupClientModeInterfaceForTest(WIPHY_INDEX_0, null, null, null);
+        when(mNl80211Utils.getBeaconMissTimeoutSeconds(CLIENT_IFACE_INDEX)).thenReturn(6);
+        assertEquals(6, mDut.getBeaconMissTimeoutSeconds(CLIENT_IFACE_NAME));
+        verify(mNl80211Utils).getBeaconMissTimeoutSeconds(CLIENT_IFACE_INDEX);
+    }
+
+    @Test
+    public void testGetBeaconMissTimeoutSeconds_nullIfaceName() {
+        mDut = initNl80211Native(false);
+        assertEquals(-1, mDut.getBeaconMissTimeoutSeconds(null));
+        verify(mNl80211Utils, never()).getBeaconMissTimeoutSeconds(anyInt());
+    }
+
+    @Test
+    public void testGetBeaconMissTimeoutSeconds_noInterfaceInfo() {
+        mDut = initNl80211Native(false);
+        assertEquals(-1, mDut.getBeaconMissTimeoutSeconds(CLIENT_IFACE_NAME));
+        verify(mNl80211Utils, never()).getBeaconMissTimeoutSeconds(anyInt());
     }
 }

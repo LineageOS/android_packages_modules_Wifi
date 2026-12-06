@@ -86,6 +86,9 @@ python_test_host {
         "connection/__init__.py", // Unused, but required by Soong
     ],
     test_config: "connection/AndroidTest.xml",
+    libs: [
+        "platform-test-py-annotations",
+    ],
     data: [
         // The py sources are loaded as a package here.
         ":CtsWifiConnectionTests_py_zip",
@@ -109,6 +112,8 @@ genrule {
         "connection/*",
         // Include the python files in the parent folder
         "*.py",
+        // Include xTS annotations files
+        ":platform-test-py-annotations-files",
     ],
     tools: [
         "soong_zip",
@@ -122,6 +127,15 @@ genrule {
         "cp $(genDir)/dist/connection/wifi_connection_test_suite.py $(genDir)/dist/__main__.py &&" +
         // Copy requirements file to package root
         "cp $(genDir)/dist/connection/requirements.txt $(genDir)/dist/ &&" +
+        // Copy annotations library
+        "mkdir -p $(genDir)/dist/android/platform/test/annotations/ &&" +
+        "touch $(genDir)/dist/android/__init__.py &&" +
+        "touch $(genDir)/dist/android/platform/__init__.py &&" +
+        "touch $(genDir)/dist/android/platform/test/__init__.py &&" +
+        "touch $(genDir)/dist/android/platform/test/annotations/__init__.py &&" +
+        "echo -e 'from .ApiTest import ApiTest\nfrom .CddTest import CddTest' > $(genDir)/dist/android/platform/test/annotations/__init__.py &&" +
+        "cp platform_testing/libraries/annotations/src/py/ApiTest.py $(genDir)/dist/android/platform/test/annotations/ &&" +
+        "cp platform_testing/libraries/annotations/src/py/CddTest.py $(genDir)/dist/android/platform/test/annotations/ &&" +
         // Zip contents of dist directory
         "$(location soong_zip) -o $(out) -C $(genDir)/dist -D $(genDir)/dist",
     out: ["CtsWifiConnectionTests_py.zip"],
@@ -143,29 +157,20 @@ python_library_host {
 }
 
 python_test_host {
-    name: "WifiDirectMoblyTests",
-    main: "direct/wifi_direct_test.py",
-    srcs: ["direct/wifi_direct_test.py"],
-    libs: [
-        "mobly",
-        "wifi_direct_constants",
-    ],
-    device_common_data: [":wifi_direct_mobly_snippet"],
-    test_options: {
-        unit_test: false,
-        tags: ["mobly"],
-    },
-    test_suites: ["general-tests"],
-}
-
-python_test_host {
     name: "CtsWifiDirectTests",
     main: "direct/cts_wifi_direct_test_suite.py",
     srcs: [
         "direct/group_owner_negotiation_test.py",
         "direct/group_owner_test.py",
         "direct/group_owner_with_config_test.py",
+        "direct/external_approver_test.py",
+        "direct/wifi_direct_test_base.py",
+        "direct/p2p_connection_info_test.py",
         "direct/service_discovery_test.py",
+        "direct/flag_decorators.py",
+        "direct/sdk_decorators.py",
+        "direct/callback_utils.py",
+        "direct/group_client_network_agent_test.py",
         "direct/cts_wifi_direct_test_suite.py",
     ],
     test_config: "direct/AndroidTest.xml",
@@ -175,7 +180,10 @@ python_test_host {
         "wifi_test_utils",
         "wifi_direct_test_utils",
         "platform-test-py-annotations",
+        "flag-py-test-lib",
+        "wifi-flags-py-lib",
         "py-snippet-uiautomator",
+        "net-tests-utils-host-python-common",
     ],
     device_common_data: [":wifi_mobly_snippet"],
     test_options: {

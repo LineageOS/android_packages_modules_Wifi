@@ -28,6 +28,7 @@ import android.net.wifi.p2p.WifiP2pGroupList;
 import android.util.Log;
 
 import com.android.server.wifi.Clock;
+import com.android.server.wifi.WifiMetrics;
 import com.android.server.wifi.proto.WifiStatsLog;
 import com.android.server.wifi.proto.nano.WifiMetricsProto.GroupEvent;
 import com.android.server.wifi.proto.nano.WifiMetricsProto.P2pConnectionEvent;
@@ -60,6 +61,15 @@ public class WifiP2pMetrics {
     private final Context mContext;
     private final Object mLock = new Object();
     private boolean mIsCountryCodeWorldMode = true;
+    /**
+     * Metrics logger for Wi-Fi P2P events.
+     *
+     * This field is initialized on the main thread before {@link P2pStateMachine} starts.
+     * The message queue synchronization when starting the state machine establishes a
+     * happens-before relationship, guaranteeing that this non-null reference is visible to
+     * all subsequent reads on the P2P thread without synchronization or volatile access.
+     */
+    private WifiMetrics mWifiMetrics;
 
     /**
      * Metrics are stored within an instance of the WifiP2pStats proto during runtime,
@@ -124,6 +134,28 @@ public class WifiP2pMetrics {
         mClock = clock;
         mContext = context;
         mNumPersistentGroup = 0;
+    }
+
+    /**
+     * Inject WifiMetrics for updating wifi role and caching/reporting power stats.
+     * Only called once on wifi main thread during initialization before the state machine starts.
+     */
+    public void setWifiMetrics(WifiMetrics wifiMetrics) {
+        mWifiMetrics = wifiMetrics;
+    }
+
+    /**
+     * Notify WifiP2pMetrics that P2P is enabled.
+     */
+    public void onP2pEnabled() {
+        mWifiMetrics.sendMessage(WifiMetrics.P2P_ENABLE_EVENT);
+    }
+
+    /**
+     * Notify WifiP2pMetrics that P2P is disabled.
+     */
+    public void onP2pDisabled() {
+        mWifiMetrics.sendMessage(WifiMetrics.P2P_DISABLE_EVENT);
     }
 
     /**
@@ -233,6 +265,8 @@ public class WifiP2pMetrics {
                 sb.append(event.uid);
                 sb.append(", attributionTag=");
                 sb.append(event.attributionTag);
+                sb.append(", isWifiDirectR2Connection=");
+                sb.append(event.isWifiDirectR2Connection);
                 sb.append(", connectivityLevelFailureCode=").append(
                         getConnectivityLevelFailureCodeToString(
                                 event.connectivityLevelFailureCode));
@@ -510,7 +544,8 @@ public class WifiP2pMetrics {
                     mIsCountryCodeWorldMode,
                     mCurrentConnectionEvent.fallbackToNegotiationOnInviteStatusInfoUnavailable,
                     mCurrentConnectionEvent.tryCount,
-                    mCurrentConnectionEvent.attributionTag);
+                    mCurrentConnectionEvent.attributionTag,
+                    mCurrentConnectionEvent.isWifiDirectR2Connection);
             mCurrentConnectionEvent = null;
             if (P2pConnectionEvent.CLF_NONE == failure) {
                 mLastConnectionTryCount = 0;
@@ -532,6 +567,14 @@ public class WifiP2pMetrics {
    /** Sets if the Country Code is in world mode */
     public void setIsCountryCodeWorldMode(boolean isCountryCodeWorldMode) {
         mIsCountryCodeWorldMode = isCountryCodeWorldMode;
+    }
+
+    /** Sets if the connection is using WFD R2 */
+    public void setIsWifiDirectR2Connection(boolean isWifiDirectR2Connection) {
+        if (mCurrentConnectionEvent == null) {
+              return;
+          }
+        mCurrentConnectionEvent.isWifiDirectR2Connection = isWifiDirectR2Connection;
     }
 
     private int convertConnectionType(int connectionType) {
@@ -668,6 +711,13 @@ public class WifiP2pMetrics {
             mCurrentGroupEvent.groupRole = group.isGroupOwner()
                     ? GroupEvent.GROUP_OWNER
                     : GroupEvent.GROUP_CLIENT;
+            if (mWifiMetrics != null) {
+                if (group.isGroupOwner()) {
+                    mWifiMetrics.sendMessage(WifiMetrics.P2P_GO_CREATED_EVENT);
+                } else {
+                    mWifiMetrics.sendMessage(WifiMetrics.P2P_GC_CREATED_EVENT);
+                }
+            }
             mGroupEventList.add(mCurrentGroupEvent);
         }
     }
@@ -730,6 +780,13 @@ public class WifiP2pMetrics {
                             (mClock.getElapsedSinceBootMillis()
                             - mCurrentGroupEventIdleStartTime);
                     mCurrentGroupEventIdleStartTime = 0;
+                }
+                if (mWifiMetrics != null) {
+                    if (mCurrentGroupEvent.groupRole == GroupEvent.GROUP_OWNER) {
+                        mWifiMetrics.sendMessage(WifiMetrics.P2P_GO_REMOVED_EVENT);
+                    } else {
+                        mWifiMetrics.sendMessage(WifiMetrics.P2P_GC_REMOVED_EVENT);
+                    }
                 }
             } else {
                 Log.e(TAG, "No current group!");

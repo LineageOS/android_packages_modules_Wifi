@@ -381,6 +381,28 @@ public class WifiP2pShellCommandTest extends WifiBaseTest {
     }
 
     @Test
+    public void testP2pCreateGroupWithConfigWithPccMode() {
+        assumeTrue(SdkLevel.isAtLeastB());
+        final String networkName = "DIRECT-xy-Hello";
+        final String passphrase = "password";
+        final int operatingBand = WifiP2pConfig.GROUP_OWNER_BAND_5GHZ;
+        final boolean isPersistentMode = true;
+        final int pccMode = 2;
+
+        runP2pCommandAsRoot("init");
+        runP2pCommandAsRoot("create-group-with-config",
+                networkName, passphrase, Integer.toString(operatingBand),
+                isPersistentMode ? "true" : "false", "-p", Integer.toString(pccMode));
+        ArgumentCaptor<WifiP2pConfig> captor = ArgumentCaptor.forClass(WifiP2pConfig.class);
+        verify(mWifiP2pManager).createGroup(eq(mWifiP2pChannel), captor.capture(), any());
+        WifiP2pConfig c = captor.getValue();
+        assertEquals(networkName, c.getNetworkName());
+        assertEquals(passphrase, c.getPassphrase());
+        assertEquals(operatingBand, c.getGroupOwnerBand());
+        assertEquals(pccMode, c.getPccModeConnectionType());
+    }
+
+    @Test
     public void testP2pConnectWithConfig() {
         final String networkName = "DIRECT-xy-Hello";
         final String passphrase = "password";
@@ -401,5 +423,35 @@ public class WifiP2pShellCommandTest extends WifiBaseTest {
         assertEquals(passphrase, c.getPassphrase());
         assertEquals(operatingBand, c.getGroupOwnerBand());
         assertEquals(netId, c.getNetworkId());
+    }
+
+    @Test
+    public void testP2pConnectWithConfigWithPccMode() {
+        assumeTrue(SdkLevel.isAtLeastB());
+        final String networkName = "DIRECT-xy-Hello";
+        final String passphrase = "password";
+        final int operatingBand = WifiP2pConfig.GROUP_OWNER_BAND_5GHZ;
+        final boolean isPersistentMode = true;
+        final int pccMode = 2;
+
+        runP2pCommandAsRoot("init");
+        runP2pCommandAsRoot("connect-with-config",
+                networkName, passphrase, Integer.toString(operatingBand),
+                isPersistentMode ? "true" : "false", "-p", Integer.toString(pccMode));
+        ArgumentCaptor<WifiP2pConfig> captor = ArgumentCaptor.forClass(WifiP2pConfig.class);
+        verify(mWifiP2pManager).connect(eq(mWifiP2pChannel), captor.capture(), any());
+        WifiP2pConfig c = captor.getValue();
+        assertEquals(networkName, c.getNetworkName());
+        assertEquals(passphrase, c.getPassphrase());
+        assertEquals(operatingBand, c.getGroupOwnerBand());
+        assertEquals(pccMode, c.getPccModeConnectionType());
+    }
+
+    @Test
+    public void testP2pSetExternalGateway() throws Exception {
+        runP2pCommandAsRoot("init");
+        runP2pCommandAsRoot("set-external-gateway", "192.168.49.1");
+        verify(mWifiP2pManager).setGroupExternalGateway(eq(mWifiP2pChannel),
+                eq((java.net.Inet4Address) java.net.InetAddress.getByName("192.168.49.1")), any());
     }
 }

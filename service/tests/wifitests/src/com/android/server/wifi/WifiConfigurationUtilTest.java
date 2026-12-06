@@ -764,6 +764,21 @@ public class WifiConfigurationUtilTest extends WifiBaseTest {
     }
 
     /**
+     * Verify that the validate method fails to validate WifiConfiguration with mPasspointUniqueId
+     * set on a non-Passpoint config.
+     */
+    @Test
+    public void testValidateNegativeCases_InvalidPasspointUniqueId() {
+        WifiConfiguration config = WifiConfigurationTestUtil.createOpenNetwork();
+        assertTrue(WifiConfigurationUtil.validate(config, SUPPORTED_FEATURES_ALL,
+                WifiConfigurationUtil.VALIDATE_FOR_ADD));
+
+        config.setPasspointUniqueId("some_unique_id");
+        assertFalse(WifiConfigurationUtil.validate(config, SUPPORTED_FEATURES_ALL,
+                WifiConfigurationUtil.VALIDATE_FOR_ADD));
+    }
+
+    /**
      * Verify that the validate method successfully validates good WifiNetworkSpecifier with
      * only ssid pattern set.
      */
@@ -1045,6 +1060,21 @@ public class WifiConfigurationUtilTest extends WifiBaseTest {
         } else {
             assertFalse(WifiConfigurationUtil.isSameNetwork(network1, network2));
         }
+    }
+
+    /**
+     * Verify that WifiConfigurationUtil.isSameNetwork returns false when two WifiConfiguration
+     * objects have different subscription IDs in EAP-SIM.
+     */
+    @Test
+    public void testIsSameNetworkReturnsFalseOnDifferentSubscriptionIdInEapSim() {
+        WifiConfiguration network1 = WifiConfigurationTestUtil.createEapNetwork(TEST_SSID);
+        WifiConfiguration network2 = WifiConfigurationTestUtil.createEapNetwork(TEST_SSID);
+        network1.enterpriseConfig.setEapMethod(WifiEnterpriseConfig.Eap.SIM);
+        network2.enterpriseConfig.setEapMethod(WifiEnterpriseConfig.Eap.SIM);
+        network1.subscriptionId = 5;
+        network2.subscriptionId = 1;
+        assertFalse(WifiConfigurationUtil.isSameNetwork(network1, network2));
     }
 
     /**
@@ -1707,5 +1737,60 @@ public class WifiConfigurationUtilTest extends WifiBaseTest {
         pskConfig.setIpConfiguration(ipConfig);
         assertFalse(WifiConfigurationUtil.validate(pskConfig, SUPPORTED_FEATURES_ALL,
                 WifiConfigurationUtil.VALIDATE_FOR_ADD));
+    }
+
+    @Test
+    public void testIsSecurityParamsValid_WifiOn_Supported() {
+        ActiveModeWarden activeModeWarden = org.mockito.Mockito.mock(ActiveModeWarden.class);
+        when(mWifiInjector.getActiveModeWarden()).thenReturn(activeModeWarden);
+
+        BitSet supportedFeatures = new BitSet();
+        supportedFeatures.set(WifiManager.WIFI_FEATURE_WPA3_SAE);
+        supportedFeatures.set(WifiManager.WIFI_FEATURE_OWE);
+        when(activeModeWarden.getSupportedFeatureSet()).thenReturn(supportedFeatures);
+
+        SecurityParams saeParams = SecurityParams.createSecurityParamsBySecurityType(
+                WifiConfiguration.SECURITY_TYPE_SAE);
+        SecurityParams oweParams = SecurityParams.createSecurityParamsBySecurityType(
+                WifiConfiguration.SECURITY_TYPE_OWE);
+
+        assertTrue(WifiConfigurationUtil.isSecurityParamsValid(saeParams));
+        assertTrue(WifiConfigurationUtil.isSecurityParamsValid(oweParams));
+    }
+
+    @Test
+    public void testIsSecurityParamsValid_WifiOff_Supported() {
+        ActiveModeWarden activeModeWarden = org.mockito.Mockito.mock(ActiveModeWarden.class);
+        when(mWifiInjector.getActiveModeWarden()).thenReturn(activeModeWarden);
+
+        BitSet supportedFeatures = new BitSet();
+        supportedFeatures.set(WifiManager.WIFI_FEATURE_WPA3_SAE);
+        supportedFeatures.set(WifiManager.WIFI_FEATURE_OWE);
+        when(activeModeWarden.getSupportedFeatureSet()).thenReturn(supportedFeatures);
+
+        SecurityParams saeParams = SecurityParams.createSecurityParamsBySecurityType(
+                WifiConfiguration.SECURITY_TYPE_SAE);
+        SecurityParams oweParams = SecurityParams.createSecurityParamsBySecurityType(
+                WifiConfiguration.SECURITY_TYPE_OWE);
+
+        assertTrue(WifiConfigurationUtil.isSecurityParamsValid(saeParams));
+        assertTrue(WifiConfigurationUtil.isSecurityParamsValid(oweParams));
+    }
+
+    @Test
+    public void testIsSecurityParamsValid_NotSupported() {
+        ActiveModeWarden activeModeWarden = org.mockito.Mockito.mock(ActiveModeWarden.class);
+        when(mWifiInjector.getActiveModeWarden()).thenReturn(activeModeWarden);
+
+        BitSet supportedFeatures = new BitSet();
+        when(activeModeWarden.getSupportedFeatureSet()).thenReturn(supportedFeatures);
+
+        SecurityParams saeParams = SecurityParams.createSecurityParamsBySecurityType(
+                WifiConfiguration.SECURITY_TYPE_SAE);
+        SecurityParams oweParams = SecurityParams.createSecurityParamsBySecurityType(
+                WifiConfiguration.SECURITY_TYPE_OWE);
+
+        assertFalse(WifiConfigurationUtil.isSecurityParamsValid(saeParams));
+        assertFalse(WifiConfigurationUtil.isSecurityParamsValid(oweParams));
     }
 }

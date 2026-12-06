@@ -284,7 +284,7 @@ public class WifiConnectivityManagerTest extends WifiBaseTest {
         resources.setInteger(R.integer.config_wifiPnoScanIterations, EXPECTED_PNO_ITERATIONS);
         resources.setInteger(R.integer.config_wifiPnoScanIntervalMultiplier,
                 EXPECTED_PNO_MULTIPLIER);
-        resources.setIntArray(R.array.config_wifiDelayedSelectionCarrierIds, new int[0]);
+        resources.setBoolean(R.bool.config_wifiEnableCarrierMobilityFilterByDefault, true);
     }
 
     /**
@@ -611,6 +611,7 @@ public class WifiConnectivityManagerTest extends WifiBaseTest {
                 });
         when(ns.isSufficiencyCheckEnabled()).thenReturn(true);
         when(ns.isAssociatedNetworkSelectionEnabled()).thenReturn(true);
+        when(mActiveModeWarden.getWifiState()).thenReturn(WifiManager.WIFI_STATE_ENABLED);
         return ns;
     }
 
@@ -2354,6 +2355,42 @@ public class WifiConnectivityManagerTest extends WifiBaseTest {
         verify(mWifiScanner).startScan(any(WifiScanner.ScanSettings.class), any());
     }
 
+    @Test
+    public void testNoScanWhenWifiIsDisabling() {
+        // Set screen to on
+        setScreenState(true);
+
+        // Simulate WiFi disabling state
+        when(mActiveModeWarden.getWifiState()).thenReturn(WifiManager.WIFI_STATE_DISABLING);
+
+        // Set WiFi to disconnected state
+        mWifiConnectivityManager.handleConnectionStateChanged(
+                mPrimaryClientModeManager,
+                WifiConnectivityManager.WIFI_STATE_DISCONNECTED);
+        mLooper.dispatchAll();
+
+        // Verify that startScan is never called
+        verify(mWifiScanner, never()).startScan(any(), any());
+    }
+
+    @Test
+    public void testNoScanWhenWifiIsDisabled() {
+        // Set screen to on
+        setScreenState(true);
+
+        // Simulate WiFi disabled state
+        when(mActiveModeWarden.getWifiState()).thenReturn(WifiManager.WIFI_STATE_DISABLED);
+
+        // Set WiFi to disconnected state
+        mWifiConnectivityManager.handleConnectionStateChanged(
+                mPrimaryClientModeManager,
+                WifiConnectivityManager.WIFI_STATE_DISCONNECTED);
+        mLooper.dispatchAll();
+
+        // Verify that startScan is never called
+        verify(mWifiScanner, never()).startScan(any(), any());
+    }
+
     private class WifiPartialScanSettingMatcher implements ArgumentMatcher<ScanSettings> {
         @Override
         public boolean matches(ScanSettings scanSettings) {
@@ -2372,148 +2409,24 @@ public class WifiConnectivityManagerTest extends WifiBaseTest {
     }
 
     /**
-     * Initialize the overlays for the delay-based carrier network optimization. When this overlay
-     * has a value, the delay-based optimization overrides the default mobility-based one.
+     * Test that carrier network candidates are filtered from the list of connection candidates
+     * when the device is in the High or Low Mobility states. Since the mobility filter is
+     * enabled by default and no carrier ID blocklist is provided, the mobility filter will
+     * apply to all carrier networks.
      */
-    private void initializeDelayedCarrierSelectionOverlays() {
-        mResources.setIntArray(R.array.config_wifiDelayedSelectionCarrierIds,
-                DELAYED_SELECTION_CARRIER_IDS);
-        mResources.setInteger(R.integer.config_wifiDelayedCarrierSelectionTimeMs,
-                DELAYED_CARRIER_SELECTION_TIME_MS);
+    @Test
+    public void testCarrierCandidatesFilteredWhileDeviceInMotion() {
+        // Set the mobility filter to be enabled by default with no exceptions.
+        when(mResourceCache.getBoolean(R.bool.config_wifiEnableCarrierMobilityFilterByDefault))
+                .thenReturn(true);
+        when(mResourceCache.getIntArray(R.array.config_wifiMobilityFilterCarrierIdBlocklist))
+                .thenReturn(new int[]{});
+
         // Reinitialize the test instance since the overlay values are retrieved during construction
         mWifiConnectivityManager = createConnectivityManager();
         mWifiConnectivityManager.setTrustedConnectionAllowed(true);
         setWifiEnabled(true);
-    }
 
-    /**
-     * Verify that candidates with a carrier ID in the delayed selection list are only considered
-     * for network selection after the specified delay.
-     */
-    @Test
-    public void testDelayedCarrierCandidateSelection() {
-        initializeDelayedCarrierSelectionOverlays();
-        ScanData[] scanDatas = new ScanData[]{mScanData};
-        setAllScanCandidatesToCarrierCandidates();
-
-        // Produce results for the initial scan. Expect no connection,
-        // since this is the first time we're seeing the carrier network.
-        when(mClock.getElapsedSinceBootMillis()).thenReturn(0L);
-        mAllSingleScanListenerCaptor.getValue().getWifiScannerListener().onResults(scanDatas);
-        verify(mPrimaryClientModeManager, never()).startConnectToNetwork(
-                CANDIDATE_NETWORK_ID, Process.WIFI_UID, CANDIDATE_BSSID);
-
-        // Complete an additional scan before the delay period has ended. Expect no connection.
-        when(mClock.getElapsedSinceBootMillis())
-                .thenReturn(DELAYED_CARRIER_SELECTION_TIME_MS - 1000L);
-        mAllSingleScanListenerCaptor.getValue().getWifiScannerListener().onResults(scanDatas);
-        verify(mPrimaryClientModeManager, never()).startConnectToNetwork(
-                CANDIDATE_NETWORK_ID, Process.WIFI_UID, CANDIDATE_BSSID);
-
-        // Complete a scan after the delay period has ended. Expect a connection.
-        when(mClock.getElapsedSinceBootMillis())
-                .thenReturn(DELAYED_CARRIER_SELECTION_TIME_MS + 1000L);
-        mAllSingleScanListenerCaptor.getValue().getWifiScannerListener().onResults(scanDatas);
-        verify(mPrimaryClientModeManager).startConnectToNetwork(
-                CANDIDATE_NETWORK_ID, Process.WIFI_UID, CANDIDATE_BSSID);
-    }
-
-    /**
-     * Verify that a partial scan containing no results does not affect the delayed carrier
-     * selection cache. Partial scans may be running on channels where carrier networks
-     * are not operating.
-     */
-    @Test
-    public void testDelayedCarrierSelectionEmptyPartialScan() {
-        initializeDelayedCarrierSelectionOverlays();
-        ScanData[] scanDatas = new ScanData[]{mScanData};
-        setAllScanCandidatesToCarrierCandidates();
-
-        // Issue a full scan to add the carrier candidate to the cache.
-        when(mClock.getElapsedSinceBootMillis()).thenReturn(0L);
-        when(mScanData.getScannedBandsInternal()).thenReturn(WifiScanner.WIFI_BAND_ALL);
-        mAllSingleScanListenerCaptor.getValue().getWifiScannerListener().onResults(scanDatas);
-        verify(mPrimaryClientModeManager, never()).startConnectToNetwork(
-                CANDIDATE_NETWORK_ID, Process.WIFI_UID, CANDIDATE_BSSID);
-
-        // Issue a partial scan that does not locate any candidates. This should not affect
-        // the cache populated by the full scan.
-        when(mWifiNS.getCandidatesFromScan(any(), any(), any(), anyBoolean(), anyBoolean(),
-                anyBoolean(), any(), anyBoolean(), anyInt())).thenReturn(null);
-        when(mScanData.getScannedBandsInternal()).thenReturn(WifiScanner.WIFI_BAND_6_GHZ);
-        when(mClock.getElapsedSinceBootMillis())
-                .thenReturn(DELAYED_CARRIER_SELECTION_TIME_MS - 1000L);
-        mAllSingleScanListenerCaptor.getValue().getWifiScannerListener().onResults(scanDatas);
-        verify(mPrimaryClientModeManager, never()).startConnectToNetwork(
-                CANDIDATE_NETWORK_ID, Process.WIFI_UID, CANDIDATE_BSSID);
-
-        // Issue a full scan after the delay period has passed. Since the cache was not modified by
-        // the partial scan, the delayed carrier candidate should still be in the timestamp cache.
-        when(mWifiNS.getCandidatesFromScan(any(), any(), any(), anyBoolean(), anyBoolean(),
-                anyBoolean(), any(), anyBoolean(), anyInt())).thenReturn(Arrays.asList(
-                mCandidate1));
-        when(mScanData.getScannedBandsInternal()).thenReturn(WifiScanner.WIFI_BAND_ALL);
-        when(mClock.getElapsedSinceBootMillis())
-                .thenReturn(DELAYED_CARRIER_SELECTION_TIME_MS + 1000L);
-        mAllSingleScanListenerCaptor.getValue().getWifiScannerListener().onResults(scanDatas);
-        verify(mPrimaryClientModeManager).startConnectToNetwork(
-                CANDIDATE_NETWORK_ID, Process.WIFI_UID, CANDIDATE_BSSID);
-    }
-
-    /**
-     * Verify that a partial scan is scheduled when a full scan locates delayed carrier
-     * selection candidates.
-     */
-    @Test
-    public void testDelayedCarrierSelectionSchedulePartialScan() {
-        initializeDelayedCarrierSelectionOverlays();
-        ScanData[] scanDatas = new ScanData[]{mScanData};
-        setAllScanCandidatesToCarrierCandidates();
-
-        // Initial full scan with a delayed carrier candidate should schedule a partial scan.
-        when(mClock.getElapsedSinceBootMillis()).thenReturn(0L);
-        mAllSingleScanListenerCaptor.getValue().getWifiScannerListener().onResults(scanDatas);
-
-        // Move time forward and verify that the delayed partial scan is started.
-        when(mClock.getElapsedSinceBootMillis())
-                .thenReturn(DELAYED_CARRIER_SELECTION_TIME_MS + 1L);
-        mLooper.dispatchAll();
-        verify(mWifiScanner).startScan(
-                (ScanSettings) argThat(new WifiPartialScanSettingMatcher()),  any());
-    }
-
-    /**
-     * Verify that if a delayed carrier partial scan is cancelled, no scan is triggered
-     * at the end of the delay period.
-     */
-    @Test
-    public void testDelayedCarrierSelectionCancelPartialScan() {
-        initializeDelayedCarrierSelectionOverlays();
-        ScanData[] scanDatas = new ScanData[]{mScanData};
-        setAllScanCandidatesToCarrierCandidates();
-
-        // Initial full scan with a delayed carrier candidate should schedule a partial scan.
-        when(mClock.getElapsedSinceBootMillis()).thenReturn(0L);
-        mAllSingleScanListenerCaptor.getValue().getWifiScannerListener().onResults(scanDatas);
-
-        // Turn off Wifi to cancel the partial scan.
-        setWifiEnabled(false);
-
-        // Move time forward and verify that a delayed partial scan is not started.
-        when(mClock.getElapsedSinceBootMillis())
-                .thenReturn(DELAYED_CARRIER_SELECTION_TIME_MS + 1L);
-        mLooper.dispatchAll();
-        verify(mWifiScanner, never()).startScan(
-                (ScanSettings) argThat(new WifiPartialScanSettingMatcher()), any());
-    }
-
-    /**
-     * Test that carrier network candidates are filtered from the list of connection candidates
-     * when the device is in the High or Low Mobility states. Since no carrier ID blocklist is
-     * provided, the mobility filter will apply to all carrier networks.
-     */
-    @Test
-    public void testCarrierCandidatesFilteredWhileDeviceInMotion() {
         ScanData[] scanDatas = new ScanData[]{mScanData};
         setAllScanCandidatesToCarrierCandidates();
 
@@ -2543,7 +2456,9 @@ public class WifiConnectivityManagerTest extends WifiBaseTest {
      */
     @Test
     public void testMobilityFilterCarrierIdBlocklist() {
-        // Add the default carrier ID to the mobility blocklist.
+        // Enable the mobility filter by default and add the carrier ID to the mobility blocklist.
+        when(mResourceCache.getBoolean(R.bool.config_wifiEnableCarrierMobilityFilterByDefault))
+                .thenReturn(true);
         when(mResourceCache.getIntArray(R.array.config_wifiMobilityFilterCarrierIdBlocklist))
                 .thenReturn(new int[]{TEST_CARRIER_ID});
 
@@ -2557,6 +2472,65 @@ public class WifiConnectivityManagerTest extends WifiBaseTest {
 
         // Expect the carrier network to connect at high mobility,
         // since it is excluded from the mobility filter.
+        mWifiConnectivityManager.setDeviceMobilityState(
+                WifiManager.DEVICE_MOBILITY_STATE_HIGH_MVMT);
+        mAllSingleScanListenerCaptor.getValue().getWifiScannerListener().onResults(scanDatas);
+        verify(mPrimaryClientModeManager).startConnectToNetwork(
+                CANDIDATE_NETWORK_ID, Process.WIFI_UID, CANDIDATE_BSSID);
+    }
+
+    /**
+     * Test the carrier mobility filter when it is disabled by default and the carrier ID is in the
+     * affected list. This means that the carrier network should be filtered when the device is in
+     * the high mobility state.
+     */
+    @Test
+    public void testMobilityFilterCarrierIdAffectedListWithValue() {
+        // Disable the mobility filter by default and add the carrier ID to the affected list.
+        when(mResourceCache.getBoolean(R.bool.config_wifiEnableCarrierMobilityFilterByDefault))
+                .thenReturn(false);
+        when(mResourceCache.getIntArray(R.array.config_wifiCarrierIdsAffectedByMobilityFilter))
+                .thenReturn(new int[]{TEST_CARRIER_ID});
+
+        // Reinitialize the test instance since the overlay values are retrieved during construction
+        mWifiConnectivityManager = createConnectivityManager();
+        mWifiConnectivityManager.setTrustedConnectionAllowed(true);
+        setWifiEnabled(true);
+
+        ScanData[] scanDatas = new ScanData[]{mScanData};
+        setAllScanCandidatesToCarrierCandidates();
+
+        // Expect the carrier network to be filtered out at high mobility,
+        // since the mobility filter is enabled for the carrier ID.
+        mWifiConnectivityManager.setDeviceMobilityState(
+                WifiManager.DEVICE_MOBILITY_STATE_HIGH_MVMT);
+        mAllSingleScanListenerCaptor.getValue().getWifiScannerListener().onResults(scanDatas);
+        verify(mPrimaryClientModeManager, never()).startConnectToNetwork(
+                CANDIDATE_NETWORK_ID, Process.WIFI_UID, CANDIDATE_BSSID);
+    }
+
+    /**
+     * Test the carrier mobility filter when it is disabled by default the affected list is empty.
+     * This means that no carrier networks should be filtered at high mobility.
+     */
+    @Test
+    public void testMobilityFilterCarrierIdAffectedListEmpty() {
+        // Disable the mobility filter by default and set the affected list to empty.
+        when(mResourceCache.getBoolean(R.bool.config_wifiEnableCarrierMobilityFilterByDefault))
+                .thenReturn(false);
+        when(mResourceCache.getIntArray(R.array.config_wifiCarrierIdsAffectedByMobilityFilter))
+                .thenReturn(new int[]{});
+
+        // Reinitialize the test instance since the overlay values are retrieved during construction
+        mWifiConnectivityManager = createConnectivityManager();
+        mWifiConnectivityManager.setTrustedConnectionAllowed(true);
+        setWifiEnabled(true);
+
+        ScanData[] scanDatas = new ScanData[]{mScanData};
+        setAllScanCandidatesToCarrierCandidates();
+
+        // Expect the carrier network to connect at high mobility,
+        // since the mobility filter is not enabled for any carrier IDs.
         mWifiConnectivityManager.setDeviceMobilityState(
                 WifiManager.DEVICE_MOBILITY_STATE_HIGH_MVMT);
         mAllSingleScanListenerCaptor.getValue().getWifiScannerListener().onResults(scanDatas);
@@ -4453,6 +4427,118 @@ public class WifiConnectivityManagerTest extends WifiBaseTest {
     }
 
     /**
+     * Helper to stub startScan to immediately deliver a scan failure and advance the mock
+     * clock so the posted onFailure runnable is dispatched by TestLooper.
+     * (msg.when is set to real SystemClock.uptimeMillis which exceeds the mock clock value
+     * CURRENT_SYSTEM_TIME_MS, so moveTimeForward is required to make isIdle() return true.)
+     */
+    private void stubScanFailure(int reason) {
+        doAnswer(new AnswerWithArguments() {
+            public void answer(ScanSettings settings, WifiScannerInternal.ScanListener listener)
+                    throws Exception {
+                listener.onFailure(reason, "Scan failed reason=" + reason);
+                mLooper.moveTimeForward(1000);
+                mLooper.dispatchAll();
+            }
+        }).when(mWifiScanner).startScan(any(), any());
+    }
+
+    /**
+     * Verify that a scan failure with REASON_ABORT while a connection is in progress does not
+     * schedule a delayed retry scan. The connectivity scan will be restarted by
+     * handleConnectionStateChanged() once the connection completes or fails.
+     *
+     * Expected behavior: no delayed single scan is scheduled.
+     */
+    @Test
+    public void testNoRetryScanOnAbortWhileConnecting() {
+        setScreenState(true);
+        when(mPrimaryClientModeManager.isConnecting()).thenReturn(true);
+        stubScanFailure(WifiScanner.REASON_ABORT);
+
+        mWifiConnectivityManager.forceConnectivityScan(WIFI_WORK_SOURCE);
+        mLooper.dispatchAll();
+
+        // Retry alarm should never have been set.
+        mAlarmManager.dispatch(WifiConnectivityManager.RESTART_SINGLE_SCAN_TIMER_TAG);
+        mLooper.dispatchAll();
+
+        // Only the initial scan; no retry.
+        verify(mWifiScanner, times(1)).startScan(any(), any());
+    }
+
+    /**
+     * Verify that a scan failure with REASON_BUSY while a connection is in progress does not
+     * schedule a delayed retry scan. The driver returns REASON_BUSY when it is occupied
+     * processing the connection request and cannot start a new scan.
+     *
+     * Expected behavior: no delayed single scan is scheduled.
+     */
+    @Test
+    public void testNoRetryScanOnBusyWhileConnecting() {
+        setScreenState(true);
+        when(mPrimaryClientModeManager.isConnecting()).thenReturn(true);
+        stubScanFailure(WifiScanner.REASON_BUSY);
+
+        mWifiConnectivityManager.forceConnectivityScan(WIFI_WORK_SOURCE);
+        mLooper.dispatchAll();
+
+        // Retry alarm should never have been set.
+        mAlarmManager.dispatch(WifiConnectivityManager.RESTART_SINGLE_SCAN_TIMER_TAG);
+        mLooper.dispatchAll();
+
+        // Only the initial scan; no retry.
+        verify(mWifiScanner, times(1)).startScan(any(), any());
+    }
+
+    /**
+     * Verify that a scan failure while no connection is in progress still schedules the
+     * normal delayed retry scan, regardless of the failure reason.
+     *
+     * Expected behavior: WifiConnectivityManager schedules a delayed single scan retry.
+     */
+    @Test
+    public void testRetryScanOnFailureWhenNotConnecting() {
+        setScreenState(true);
+        // No connection in progress.
+        when(mPrimaryClientModeManager.isConnecting()).thenReturn(false);
+        stubScanFailure(WifiScanner.REASON_ABORT);
+
+        mWifiConnectivityManager.forceConnectivityScan(WIFI_WORK_SOURCE);
+        mLooper.dispatchAll();
+
+        // Fire the retry alarm once.
+        mAlarmManager.dispatch(WifiConnectivityManager.RESTART_SINGLE_SCAN_TIMER_TAG);
+        mLooper.dispatchAll();
+
+        // Initial scan plus one retry.
+        verify(mWifiScanner, times(2)).startScan(any(), any());
+    }
+
+    /**
+     * Verify that a scan failure with a non-connection-related reason (e.g. REASON_UNSPECIFIED)
+     * while no connection is in progress still schedules the normal delayed retry scan.
+     *
+     * Expected behavior: WifiConnectivityManager schedules a delayed single scan retry.
+     */
+    @Test
+    public void testRetryScanOnUnspecifiedFailureWhenNotConnecting() {
+        setScreenState(true);
+        when(mPrimaryClientModeManager.isConnecting()).thenReturn(false);
+        stubScanFailure(WifiScanner.REASON_UNSPECIFIED);
+
+        mWifiConnectivityManager.forceConnectivityScan(WIFI_WORK_SOURCE);
+        mLooper.dispatchAll();
+
+        // Fire the retry alarm once.
+        mAlarmManager.dispatch(WifiConnectivityManager.RESTART_SINGLE_SCAN_TIMER_TAG);
+        mLooper.dispatchAll();
+
+        // Initial scan plus one retry.
+        verify(mWifiScanner, times(2)).startScan(any(), any());
+    }
+
+    /**
      * Verify that a successful scan result resets scan retry counter
      *
      * Steps
@@ -4996,23 +5082,24 @@ public class WifiConnectivityManagerTest extends WifiBaseTest {
                 WifiConfiguration.NetworkSelectionStatus.NETWORK_SELECTION_TEMPORARY_DISABLED);
         List<Integer> mockNetworkIds = new ArrayList<>();
         mockNetworkIds.add(disabledConfig.networkId);
-        when(mWifiBlocklistMonitor.tryEnablingBlockedBssids(any())).thenReturn(mockNetworkIds);
+        when(mWifiBlocklistMonitor.tryEnablingBlockedBssids(any(), any()))
+                .thenReturn(mockNetworkIds);
         when(mWifiConfigManager.getConfiguredNetwork(disabledConfig.networkId)).thenReturn(
                 disabledConfig);
 
         InOrder inOrder = inOrder(mWifiBlocklistMonitor, mWifiConfigManager);
         // Force a connectivity scan
         inOrder.verify(mWifiBlocklistMonitor, never())
-                .updateAndGetBssidBlocklistForSsids(anySet(), anySet());
+                .updateAndGetBssidBlocklist();
         mWifiConnectivityManager.forceConnectivityScan(WIFI_WORK_SOURCE);
         mLooper.dispatchAll();
         inOrder.verify(mWifiBlocklistMonitor).clearBssidBlocklistForReason(
                 eq(WifiBlocklistMonitor.REASON_FRAMEWORK_DISCONNECT_FAST_RECONNECT));
-        inOrder.verify(mWifiBlocklistMonitor).tryEnablingBlockedBssids(any());
+        inOrder.verify(mWifiBlocklistMonitor).tryEnablingBlockedBssids(any(), any());
         inOrder.verify(mWifiConfigManager).updateNetworkSelectionStatus(disabledConfig.networkId,
                 WifiConfiguration.NetworkSelectionStatus.DISABLED_NONE);
         inOrder.verify(mWifiBlocklistMonitor)
-                .updateAndGetBssidBlocklistForSsids(anySet(), anySet());
+                .updateAndGetBssidBlocklist();
     }
 
     /**
@@ -5027,22 +5114,92 @@ public class WifiConnectivityManagerTest extends WifiBaseTest {
                 WifiConfiguration.NetworkSelectionStatus.NETWORK_SELECTION_PERMANENTLY_DISABLED);
         List<Integer> mockNetworkIds = new ArrayList<>();
         mockNetworkIds.add(disabledConfig.networkId);
-        when(mWifiBlocklistMonitor.tryEnablingBlockedBssids(any())).thenReturn(mockNetworkIds);
+        when(mWifiBlocklistMonitor.tryEnablingBlockedBssids(any(), any()))
+                .thenReturn(mockNetworkIds);
         when(mWifiConfigManager.getConfiguredNetwork(disabledConfig.networkId)).thenReturn(
                 disabledConfig);
 
         InOrder inOrder = inOrder(mWifiBlocklistMonitor, mWifiConfigManager);
         // Force a connectivity scan
         inOrder.verify(mWifiBlocklistMonitor, never())
-                .updateAndGetBssidBlocklistForSsids(anySet(), anySet());
+                .updateAndGetBssidBlocklist();
         mWifiConnectivityManager.forceConnectivityScan(WIFI_WORK_SOURCE);
         mLooper.dispatchAll();
-        inOrder.verify(mWifiBlocklistMonitor).tryEnablingBlockedBssids(any());
+        inOrder.verify(mWifiBlocklistMonitor).tryEnablingBlockedBssids(any(), any());
         inOrder.verify(mWifiConfigManager, never()).updateNetworkSelectionStatus(
                 disabledConfig.networkId,
                 WifiConfiguration.NetworkSelectionStatus.DISABLED_NONE);
         inOrder.verify(mWifiBlocklistMonitor)
-                .updateAndGetBssidBlocklistForSsids(anySet(), anySet());
+                .updateAndGetBssidBlocklist();
+    }
+
+    /**
+     * Verify that WifiConnectivityManager updates firmware roaming configuration
+     * if the blocklist for the connected SSIDs has changed.
+     */
+    @Test
+    public void testScanResultsHandling_blocklistChanged_updatesFirmwareRoamingConfig() {
+        // Setup connected state
+        ConcreteClientModeManager primaryCmm = mock(ConcreteClientModeManager.class);
+        WifiInfo wifiInfo = mock(WifiInfo.class);
+        when(wifiInfo.getSSID()).thenReturn(CANDIDATE_SSID);
+        when(wifiInfo.getBSSID()).thenReturn(CANDIDATE_BSSID);
+        when(primaryCmm.getInterfaceName()).thenReturn("wlan0");
+        when(primaryCmm.getRole()).thenReturn(ROLE_CLIENT_PRIMARY);
+        when(primaryCmm.isConnected()).thenReturn(true);
+        when(primaryCmm.getConnectionInfo()).thenReturn(wifiInfo);
+        when(mActiveModeWarden.getInternetConnectivityClientModeManagers())
+                .thenReturn(Arrays.asList(primaryCmm));
+
+        // Setup WifiBlocklistMonitor mocks
+        Set<String> connectedSsids = Set.of(CANDIDATE_SSID);
+        // First call to getBssidBlocklistForSsids returns 1 blocked BSSID
+        // Second call returns 2 blocked BSSIDs (different size)
+        when(mWifiBlocklistMonitor.getBssidBlocklistForSsids(eq(connectedSsids)))
+                .thenReturn(List.of("bssid1"))
+                .thenReturn(List.of("bssid1", "bssid2"));
+
+        // Force a connectivity scan to trigger handleScanResults
+        mWifiConnectivityManager.forceConnectivityScan(WIFI_WORK_SOURCE);
+        mLooper.dispatchAll();
+
+        // Verify updateFirmwareRoamingConfiguration is called
+        verify(mWifiBlocklistMonitor).updateFirmwareRoamingConfiguration(
+                eq(connectedSsids), eq(Set.of(CANDIDATE_BSSID)));
+    }
+
+    /**
+     * Verify that WifiConnectivityManager does not update firmware roaming configuration
+     * if the blocklist for the connected SSIDs has not changed.
+     */
+    @Test
+    public void testScanResultsHandling_blocklistNotChanged_doesNotUpdateFirmwareRoamingConfig() {
+        // Setup connected state
+        ConcreteClientModeManager primaryCmm = mock(ConcreteClientModeManager.class);
+        WifiInfo wifiInfo = mock(WifiInfo.class);
+        when(wifiInfo.getSSID()).thenReturn(CANDIDATE_SSID);
+        when(wifiInfo.getBSSID()).thenReturn(CANDIDATE_BSSID);
+        when(primaryCmm.getInterfaceName()).thenReturn("wlan0");
+        when(primaryCmm.getRole()).thenReturn(ROLE_CLIENT_PRIMARY);
+        when(primaryCmm.isConnected()).thenReturn(true);
+        when(primaryCmm.getConnectionInfo()).thenReturn(wifiInfo);
+        when(mActiveModeWarden.getInternetConnectivityClientModeManagers())
+                .thenReturn(Arrays.asList(primaryCmm));
+
+        // Setup WifiBlocklistMonitor mocks
+        Set<String> connectedSsids = Set.of(CANDIDATE_SSID);
+        // Both calls return the same size list
+        when(mWifiBlocklistMonitor.getBssidBlocklistForSsids(eq(connectedSsids)))
+                .thenReturn(List.of("bssid1"))
+                .thenReturn(List.of("bssid1"));
+
+        // Force a connectivity scan to trigger handleScanResults
+        mWifiConnectivityManager.forceConnectivityScan(WIFI_WORK_SOURCE);
+        mLooper.dispatchAll();
+
+        // Verify updateFirmwareRoamingConfiguration is NOT called
+        verify(mWifiBlocklistMonitor, never()).updateFirmwareRoamingConfiguration(
+                anySet(), anySet());
     }
 
     /**
@@ -5474,15 +5631,20 @@ public class WifiConnectivityManagerTest extends WifiBaseTest {
                 ScanResult.BAND_5_GHZ_LOW_HIGHEST_FREQ_MHZ,
                 ScanResult.BAND_5_GHZ_HIGH_LOWEST_FREQ_MHZ, ifaceName));
 
-        // 5Ghz + 6Ghz should also fail
-        assertFalse(mWifiConnectivityManager.filterMultiInternetFrequency(
-                ScanResult.BAND_5_GHZ_LOW_HIGHEST_FREQ_MHZ,
-                ScanResult.BAND_6_GHZ_START_FREQ_MHZ, ifaceName));
-
         // 2.4Ghz + 5Ghz should pass
         assertTrue(mWifiConnectivityManager.filterMultiInternetFrequency(
                 ScanResult.BAND_5_GHZ_LOW_HIGHEST_FREQ_MHZ,
                 ScanResult.BAND_24_GHZ_START_FREQ_MHZ, ifaceName));
+
+        boolean support5And6Ghz = mWifiConnectivityManager.filterMultiInternetFrequency(
+                    ScanResult.BAND_5_GHZ_LOW_HIGHEST_FREQ_MHZ,
+                    ScanResult.BAND_6_GHZ_START_FREQ_MHZ, ifaceName);
+        if (SdkLevel.isAtLeastC()) {
+            // 5Ghz + 6Ghz should fail on C and above due to mocking of getSupportedBandCombinations
+            assertFalse(support5And6Ghz);
+        } else {
+            assertTrue(support5And6Ghz);
+        }
     }
 
     /**
@@ -6808,5 +6970,39 @@ public class WifiConnectivityManagerTest extends WifiBaseTest {
                     }
                 }),
                 any());
+    }
+
+    @Test
+    public void testUseBssidAny_SupplicantRoamingSupported() {
+        // Supplicant supports roaming, but firmware does not.
+        when(mWifiGlobals.isSupplicantRoamingSupported()).thenReturn(true);
+        when(mWifiConnectivityHelper.isFirmwareRoamingSupported()).thenReturn(false);
+        mCandidateWifiConfig1.BSSID = null;
+
+        setScreenState(true);
+        mWifiConnectivityManager.handleConnectionStateChanged(
+                mPrimaryClientModeManager,
+                WifiConnectivityManager.WIFI_STATE_DISCONNECTED);
+        mLooper.dispatchAll();
+
+        verify(mPrimaryClientModeManager).startConnectToNetwork(
+                anyInt(), anyInt(), eq(ClientModeImpl.SUPPLICANT_BSSID_ANY));
+    }
+
+    @Test
+    public void testUseBssidAny_NetworkSelectionSetTargetBssidEnabled() {
+        when(mWifiGlobals.isSupplicantRoamingSupported()).thenReturn(true);
+        when(mWifiConnectivityHelper.isFirmwareRoamingSupported()).thenReturn(false);
+        when(mWifiGlobals.isNetworkSelectionSetTargetBssid()).thenReturn(true);
+        mCandidateWifiConfig1.BSSID = null;
+
+        setScreenState(true);
+        mWifiConnectivityManager.handleConnectionStateChanged(
+                mPrimaryClientModeManager,
+                WifiConnectivityManager.WIFI_STATE_DISCONNECTED);
+        mLooper.dispatchAll();
+
+        verify(mPrimaryClientModeManager).startConnectToNetwork(
+                anyInt(), anyInt(), eq(CANDIDATE_BSSID));
     }
 }

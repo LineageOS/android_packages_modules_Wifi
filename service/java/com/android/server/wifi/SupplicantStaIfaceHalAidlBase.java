@@ -99,6 +99,7 @@ import android.net.wifi.WifiAnnotations;
 import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiKeystore;
 import android.net.wifi.WifiMigration;
+import android.net.wifi.WifiSignalPollResults;
 import android.net.wifi.WifiSsid;
 import android.net.wifi.usd.Config;
 import android.net.wifi.usd.PublishConfig;
@@ -161,8 +162,7 @@ public abstract class SupplicantStaIfaceHalAidlBase implements ISupplicantStaIfa
             Pattern.compile("^(\\d{1,2})-([0-9a-fA-F]{8})-(\\d{1,2})$");
     private static final boolean IS_PROXIMITY_RANGING_IMPL =
             com.android.wifi.flags.Flags.proximityRangingImpl();
-    private static final boolean IS_LEGACY_KEYSTORE_MIGRATION_READ_ONLY =
-            android.net.wifi.flags.Flags.legacyKeystoreToWifiBlobstoreMigrationReadOnly();
+
 
     protected final Object mLock = new Object();
     protected boolean mVerboseLoggingEnabled = false;
@@ -415,6 +415,13 @@ public abstract class SupplicantStaIfaceHalAidlBase implements ISupplicantStaIfa
                 Log.e(TAG, "Unable to register callback for iface " + ifaceName);
                 return false;
             }
+        }
+    }
+
+    @Override
+    public boolean isIfaceSetup(@NonNull String ifaceName) {
+        synchronized (mLock) {
+            return getStaIface(ifaceName) != null;
         }
     }
 
@@ -2495,18 +2502,26 @@ public abstract class SupplicantStaIfaceHalAidlBase implements ISupplicantStaIfa
     }
 
     protected void addPmkCacheEntry(String ifaceName, int networkId, byte[/* 6 */] bssid,
-            long expirationTimeInSec, ArrayList<Byte> serializedEntry) {
+            long expirationTimeInSec, List<Byte> serializedEntry, @Nullable byte[] pmkid) {
         synchronized (mLock) {
             String macAddressStr = getMacAddress(ifaceName);
             try {
                 MacAddress bssAddr = bssid != null ? MacAddress.fromBytes(bssid) : null;
                 if (!mPmkCacheManager.add(MacAddress.fromString(macAddressStr), networkId,
-                        bssAddr, expirationTimeInSec, serializedEntry)) {
+                        bssAddr, expirationTimeInSec, serializedEntry, pmkid)) {
                     Log.w(TAG, "Cannot add PMK cache for " + ifaceName);
                 }
             } catch (IllegalArgumentException ex) {
                 Log.w(TAG, "Cannot add PMK cache: " + ex);
             }
+        }
+    }
+
+    @Override
+    public byte[] getPmkid(@NonNull MacAddress bssid) {
+        synchronized (mLock) {
+            if (mPmkCacheManager == null) return null;
+            return mPmkCacheManager.getPmkid(bssid);
         }
     }
 
@@ -4035,7 +4050,7 @@ public abstract class SupplicantStaIfaceHalAidlBase implements ISupplicantStaIfa
             }
 
             if (!mHasMigratedLegacyKeystoreAliases && Environment.isSdkAtLeastB()
-                && IS_LEGACY_KEYSTORE_MIGRATION_READ_ONLY) {
+                ) {
                 if (mKeystoreMigrationStatusConsumer == null) {
                     // Create global callback temporarily for access in the unit tests
                     mKeystoreMigrationStatusConsumer = new KeystoreMigrationStatusConsumer();
@@ -4158,10 +4173,13 @@ public abstract class SupplicantStaIfaceHalAidlBase implements ISupplicantStaIfa
             if (mIsUsingMainlineSupplicant || isServiceVersionAtLeast(5)) {
                 aidlConfig.usdBaseConfig.isRangingEnabled =
                     frameworkConfig.isProximityRangingEnabled();
-                aidlConfig.usdBaseConfig.selfDevIk = new DeviceIdentityKey();
-                aidlConfig.usdBaseConfig.selfDevIk.data =
-                    frameworkConfig.getSelfDeviceIdentityKey() != null
-                    ? frameworkConfig.getSelfDeviceIdentityKey() : new byte[0];
+                if (frameworkConfig.getSelfDeviceIdentityKey() != null) {
+                    aidlConfig.usdBaseConfig.selfDevIk = new DeviceIdentityKey();
+                    aidlConfig.usdBaseConfig.selfDevIk.data =
+                            frameworkConfig.getSelfDeviceIdentityKey();
+                } else {
+                    aidlConfig.usdBaseConfig.selfDevIk = null;
+                }
                 aidlConfig.usdBaseConfig.peerDevIks = frameworkToHalDeviceIdentityKeyArray(
                         frameworkConfig.getPeerDeviceIdentityKeys());
             }
@@ -4183,6 +4201,7 @@ public abstract class SupplicantStaIfaceHalAidlBase implements ISupplicantStaIfa
                 ? frameworkConfig.getTxMatchFilterTlv() : new byte[0];
         aidlConfig.usdBaseConfig.serviceProtoType = frameworkToHalProtoType(
                 frameworkConfig.getServiceProtoType());
+        aidlConfig.eventsEnabled = frameworkConfig.isEventsEnabled();
         return aidlConfig;
     }
 
@@ -4262,10 +4281,13 @@ public abstract class SupplicantStaIfaceHalAidlBase implements ISupplicantStaIfa
                 (mIsUsingMainlineSupplicant || isServiceVersionAtLeast(5))) {
                 aidlConfig.usdBaseConfig.isRangingEnabled =
                     frameworkConfig.isProximityRangingEnabled();
-                aidlConfig.usdBaseConfig.selfDevIk = new DeviceIdentityKey();
-                aidlConfig.usdBaseConfig.selfDevIk.data =
-                    frameworkConfig.getSelfDeviceIdentityKey() != null
-                    ? frameworkConfig.getSelfDeviceIdentityKey() : new byte[0];
+                if (frameworkConfig.getSelfDeviceIdentityKey() != null) {
+                    aidlConfig.usdBaseConfig.selfDevIk = new DeviceIdentityKey();
+                    aidlConfig.usdBaseConfig.selfDevIk.data =
+                            frameworkConfig.getSelfDeviceIdentityKey();
+                } else {
+                    aidlConfig.usdBaseConfig.selfDevIk = null;
+                }
                 aidlConfig.usdBaseConfig.peerDevIks = frameworkToHalDeviceIdentityKeyArray(
                     frameworkConfig.getPeerDeviceIdentityKeys());
             }

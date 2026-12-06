@@ -27,11 +27,11 @@ import static android.net.wifi.WifiManager.ACTION_REMOVE_SUGGESTION_LINGER;
 import static com.android.dx.mockito.inline.extended.ExtendedMockito.doReturn;
 import static com.android.dx.mockito.inline.extended.ExtendedMockito.mockitoSession;
 import static com.android.dx.mockito.inline.extended.ExtendedMockito.when;
+import static com.android.server.wifi.TestUtil.createCapabilityBitset;
 import static com.android.server.wifi.WifiNetworkSuggestionsManager.DEFAULT_LINGER_DELAY_MS;
 import static com.android.server.wifi.WifiNetworkSuggestionsManager.NOTIFICATION_USER_ALLOWED_APP_INTENT_ACTION;
 import static com.android.server.wifi.WifiNetworkSuggestionsManager.NOTIFICATION_USER_DISALLOWED_APP_INTENT_ACTION;
 import static com.android.server.wifi.WifiNetworkSuggestionsManager.NOTIFICATION_USER_DISMISSED_INTENT_ACTION;
-import static com.android.server.wifi.TestUtil.createCapabilityBitset;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -272,6 +272,7 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
         when(mDialogBuilder.setNeutralButtonText(any())).thenReturn(mDialogBuilder);
         when(mDialogBuilder.setMessageUrl(any(), anyInt(), anyInt())).thenReturn(mDialogBuilder);
         when(mDialogBuilder.setCallback(any(), any())).thenReturn(mDialogBuilder);
+        when(mDialogBuilder.setPositiveButtonId(any())).thenReturn(mDialogBuilder);
         when(mDialogBuilder.build()).thenReturn(mDialogHandle);
         when(mFrameworkFacade.makeNotificationBuilder(any(), anyString()))
                 .thenReturn(mNotificationBuilder);
@@ -281,18 +282,21 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
         when(mContext.getSystemService(Context.APP_OPS_SERVICE)).thenReturn(mAppOpsManager);
         when(mContext.getSystemService(ActivityManager.class)).thenReturn(mActivityManager);
         when(mContext.getSystemService(PackageManager.class)).thenReturn(mPackageManager);
+        LayoutInflater layoutInflater = mock(LayoutInflater.class);
         when(mContext.getSystemService(Context.LAYOUT_INFLATER_SERVICE))
-                .thenReturn(mock(LayoutInflater.class));
+                .thenReturn(layoutInflater);
         when(mContext.getWifiOverlayApkPkgName()).thenReturn("test.com.android.wifi.resources");
         when(mActivityManager.isLowRamDevice()).thenReturn(false);
         when(mActivityManager.getPackageImportance(any())).thenReturn(
                 IMPORTANCE_FOREGROUND_SERVICE);
-        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(anyInt()))
+        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(anyInt()))
                 .thenReturn(true);
         when(mActiveModeWarden.getPrimaryClientModeManager()).thenReturn(mPrimaryClientModeManager);
         when(mPrimaryClientModeManager.getSupportedFeaturesBitSet()).thenReturn(
                 createCapabilityBitset(
                         WifiManager.WIFI_FEATURE_WPA3_SAE, WifiManager.WIFI_FEATURE_OWE));
+        when(mActiveModeWarden.getSupportedFeatureSet()).thenAnswer(
+                ans -> mPrimaryClientModeManager.getSupportedFeaturesBitSet());
         when(mWifiGlobals.isWpa3SaeUpgradeEnabled()).thenReturn(true);
         when(mWifiGlobals.isOweUpgradeEnabled()).thenReturn(true);
         when(mSsidTranslator.getAllPossibleOriginalSsids(any())).thenAnswer(
@@ -475,6 +479,37 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
         assertEquals(maxSizesCaptor.getValue(), List.of(1, 1));
     }
 
+    @Test
+    public void testRemoveNetworkSuggestionDoesNotRemoveScoreCardIfSavedNetworkWithSameSsidExists() {
+        WifiConfiguration suggestionConfig = WifiConfigurationTestUtil.createOpenNetwork();
+        suggestionConfig.fromWifiNetworkSuggestion = true;
+        WifiNetworkSuggestion networkSuggestion = createWifiNetworkSuggestion(
+                suggestionConfig, null, false, false, true, true,
+                DEFAULT_PRIORITY_GROUP);
+
+        List<WifiNetworkSuggestion> networkSuggestionList = List.of(networkSuggestion);
+        assertEquals(WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS,
+                mWifiNetworkSuggestionsManager.add(networkSuggestionList, TEST_UID_1,
+                        TEST_PACKAGE_1, TEST_FEATURE));
+
+        // Mock saved network with the same SSID in WifiConfigManager based on
+        // getSsidAndSecurityTypeString()
+        WifiConfiguration savedConfig = WifiConfigurationTestUtil.createOpenNetwork();
+        savedConfig.SSID = suggestionConfig.SSID;
+        savedConfig.fromWifiNetworkSuggestion = false;
+        when(mWifiConfigManager.getConfiguredNetwork(
+                 suggestionConfig.getSsidAndSecurityTypeString()))
+                .thenReturn(savedConfig);
+
+        // Now remove suggestions
+        assertEquals(WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS,
+                mWifiNetworkSuggestionsManager.remove(networkSuggestionList, TEST_UID_1,
+                        TEST_PACKAGE_1, ACTION_REMOVE_SUGGESTION_DISCONNECT));
+
+        // Verify that score card removeNetwork was NOT called!
+        verify(mWifiScoreCard, never()).removeNetwork(anyString());
+    }
+
     /**
      * Add or remove suggestion before user data store loaded will fail.
      */
@@ -571,6 +606,40 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
     }
 
     @Test
+    public void testAddEnterpriseNetworkSuggestionSanitizesCredentials() {
+        WifiConfiguration config = WifiConfigurationTestUtil.createEapNetwork();
+        config.enterpriseConfig =
+                WifiConfigurationTestUtil.createPEAPWifiEnterpriseConfigWithGTCPhase2();
+        // Clear raw certs.
+        config.enterpriseConfig.setCaCertificates(null);
+        config.enterpriseConfig.resetClientKeyEntry();
+        // Set custom aliases and flags to true.
+        config.enterpriseConfig.setCaCertificateAlias("custom_ca_alias");
+        config.enterpriseConfig.setClientCertificateAlias("custom_client_alias");
+        config.enterpriseConfig.initIsAppInstalledCaCert(true);
+        config.enterpriseConfig.initIsAppInstalledDeviceKeyAndCert(true);
+
+        WifiNetworkSuggestion networkSuggestion = createWifiNetworkSuggestion(
+                config, null, false, false, true, true, DEFAULT_PRIORITY_GROUP);
+
+        when(mWifiKeyStore.updateNetworkKeys(eq(networkSuggestion.wifiConfiguration), any()))
+                .thenReturn(true);
+
+        assertEquals(WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS,
+                mWifiNetworkSuggestionsManager.add(List.of(networkSuggestion), TEST_UID_1,
+                        TEST_PACKAGE_1, TEST_FEATURE));
+
+        Set<WifiNetworkSuggestion> allNetworkSuggestions =
+                mWifiNetworkSuggestionsManager.getAllNetworkSuggestions();
+        assertEquals(1, allNetworkSuggestions.size());
+        WifiNetworkSuggestion storedSuggestion = allNetworkSuggestions.iterator().next();
+
+        assertFalse(storedSuggestion.wifiConfiguration.enterpriseConfig.isAppInstalledCaCert());
+        assertFalse(storedSuggestion.wifiConfiguration.enterpriseConfig
+                .isAppInstalledDeviceKeyAndCert());
+    }
+
+    @Test
     public void testAddInsecureEnterpriseNetworkSuggestion() {
         WifiNetworkSuggestion networkSuggestion = createWifiNetworkSuggestion(
                 WifiConfigurationTestUtil.createEapNetwork(), null, false, false, true, true,
@@ -599,6 +668,24 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
                 WifiConfigurationTestUtil.createEapNetwork(), null, false, false, true, true,
                 DEFAULT_PRIORITY_GROUP);
         networkSuggestion.wifiConfiguration.oemPaid = true;
+        List<WifiNetworkSuggestion> networkSuggestionList = Arrays.asList(networkSuggestion);
+        assertEquals(WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_INVALID,
+                mWifiNetworkSuggestionsManager.add(networkSuggestionList, TEST_UID_1,
+                        TEST_PACKAGE_1, TEST_FEATURE));
+    }
+
+    @Test
+    public void testAddEnterpriseNetworkSuggestionThrowsDuringValidation() {
+        WifiConfiguration config = WifiConfigurationTestUtil.createEapNetwork();
+        WifiEnterpriseConfig enterpriseConfig = mock(WifiEnterpriseConfig.class);
+        when(enterpriseConfig.isEapMethodServerCertUsed()).thenReturn(true);
+        when(enterpriseConfig.isMandatoryParameterSetForServerCertValidation())
+                .thenThrow(new RuntimeException("Simulated exception in enterprise config"));
+        config.enterpriseConfig = enterpriseConfig;
+
+        WifiNetworkSuggestion networkSuggestion = createWifiNetworkSuggestion(
+                config, null, false, false, true, true,
+                DEFAULT_PRIORITY_GROUP);
         List<WifiNetworkSuggestion> networkSuggestionList = Arrays.asList(networkSuggestion);
         assertEquals(WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_INVALID,
                 mWifiNetworkSuggestionsManager.add(networkSuggestionList, TEST_UID_1,
@@ -1440,7 +1527,7 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
         verify(mWifiConfigManager).removeSuggestionConfiguredNetwork(
                 argThat(new WifiConfigMatcher(networkSuggestion.wifiConfiguration)));
         mInorder.verify(mWifiPermissionsUtil)
-                .doesUidBelongToCurrentUserOrDeviceOwner(eq(TEST_UID_1));
+                .doesUidBelongToCurrentUserOrDeviceOwnerOrController(eq(TEST_UID_1));
 
         // Verify no more broadcast were sent out.
         mInorder.verifyNoMoreInteractions();
@@ -2019,6 +2106,43 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
         assertEquals(WifiConfiguration.RANDOMIZATION_PERSISTENT,
                 extendedWifiNetworkSuggestion2.createInternalWifiConfiguration(
                         mWifiCarrierInfoManager).macRandomizationSetting);
+    }
+
+    @Test
+    public void testCreateInternalWifiConfigurationUpdatesProfileKeyWhenSubIdResolved() {
+        assumeTrue(SdkLevel.isAtLeastS());
+        PerAppInfo appInfo = new PerAppInfo(TEST_UID_1, TEST_PACKAGE_1, TEST_FEATURE);
+        appInfo.hasUserApproved = true;
+
+        PasspointConfiguration passpointConfiguration =
+                createTestConfigWithUserCredential(TEST_FQDN, TEST_FRIENDLY_NAME);
+        passpointConfiguration.setSubscriptionId(SubscriptionManager.INVALID_SUBSCRIPTION_ID);
+
+        WifiConfiguration placeholderConfig = createPlaceholderConfigForPasspoint(TEST_FQDN,
+                passpointConfiguration.getUniqueId());
+
+        WifiNetworkSuggestion networkSuggestion = createWifiNetworkSuggestion(
+                placeholderConfig, passpointConfiguration, false, false, true, true,
+                DEFAULT_PRIORITY_GROUP);
+
+        when(mWifiCarrierInfoManager.getBestMatchSubscriptionId(any())).thenReturn(TEST_SUBID);
+
+        ExtendedWifiNetworkSuggestion extendedWifiNetworkSuggestion =
+                ExtendedWifiNetworkSuggestion.fromWns(networkSuggestion, appInfo, true);
+
+        String expectedUniqueIdBefore = passpointConfiguration.getUniqueId();
+        assertTrue(expectedUniqueIdBefore.contains(
+                "_" + SubscriptionManager.INVALID_SUBSCRIPTION_ID + "_"));
+
+        WifiConfiguration resolvedConfig = extendedWifiNetworkSuggestion
+                .createInternalWifiConfiguration(mWifiCarrierInfoManager);
+
+        assertEquals(TEST_SUBID, resolvedConfig.subscriptionId);
+
+        String expectedUniqueIdAfter = expectedUniqueIdBefore.replace(
+                "_" + SubscriptionManager.INVALID_SUBSCRIPTION_ID + "_",
+                "_" + TEST_SUBID + "_");
+        assertEquals(expectedUniqueIdAfter, resolvedConfig.getProfileKey());
     }
 
     /**
@@ -3124,7 +3248,11 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
                 intent.getAction());
         String packageName = intent.getPackage();
         WifiNetworkSuggestion networkSuggestion =
-                intent.getParcelableExtra(WifiManager.EXTRA_NETWORK_SUGGESTION);
+                SdkLevel.isAtLeastT()
+                        ? intent.getParcelableExtra(
+                                WifiManager.EXTRA_NETWORK_SUGGESTION,
+                                WifiNetworkSuggestion.class)
+                        : intent.getParcelableExtra(WifiManager.EXTRA_NETWORK_SUGGESTION);
         assertEquals(expectedPackageName, packageName);
         assertEquals(expectedNetworkSuggestion, networkSuggestion);
     }
@@ -4651,7 +4779,7 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
                 mWifiNetworkSuggestionsManager.add(Arrays.asList(networkSuggestion), TEST_UID_1,
                         TEST_PACKAGE_1, TEST_FEATURE));
         // When switch the user to background
-        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(TEST_UID_1))
+        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(TEST_UID_1))
                 .thenReturn(false);
         assertEquals(WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_INTERNAL,
                 mWifiNetworkSuggestionsManager.add(Arrays.asList(networkSuggestion), TEST_UID_1,
@@ -4664,7 +4792,7 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
                 mConnectionStatusListener, TEST_PACKAGE_1, TEST_UID_1));
 
         // When switch the user back to foreground
-        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(TEST_UID_1))
+        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(TEST_UID_1))
                 .thenReturn(true);
         assertEquals(WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS,
                 mWifiNetworkSuggestionsManager.add(Arrays.asList(networkSuggestion), TEST_UID_1,
@@ -4689,7 +4817,8 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
         assertEquals(WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS,
                 mWifiNetworkSuggestionsManager.add(Arrays.asList(networkSuggestion), TEST_UID_1,
                         TEST_PACKAGE_1, TEST_FEATURE));
-        mInorder.verify(mWifiPermissionsUtil).doesUidBelongToCurrentUserOrDeviceOwner(anyInt());
+        mInorder.verify(mWifiPermissionsUtil)
+                .doesUidBelongToCurrentUserOrDeviceOwnerOrController(anyInt());
         assertTrue(mWifiNetworkSuggestionsManager.hasUserApprovedForApp(TEST_PACKAGE_1));
 
         // Simulate connecting to the network.
@@ -4716,7 +4845,8 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
                         TEST_PACKAGE_1, ACTION_REMOVE_SUGGESTION_DISCONNECT));
         verify(mWifiConfigManager).removeSuggestionConfiguredNetwork(
                 argThat(new WifiConfigMatcher(connectNetwork)));
-        mInorder.verify(mWifiPermissionsUtil).doesUidBelongToCurrentUserOrDeviceOwner(anyInt());
+        mInorder.verify(mWifiPermissionsUtil)
+                .doesUidBelongToCurrentUserOrDeviceOwnerOrController(anyInt());
 
         // Verify no more broadcast were sent out.
         mInorder.verifyNoMoreInteractions();
@@ -5376,9 +5506,9 @@ public class WifiNetworkSuggestionsManagerTest extends WifiBaseTest {
         PerAppInfo appInfo2 = new PerAppInfo(TEST_UID_2, TEST_PACKAGE_2, null);
         networkSuggestionsMap.put(TEST_PACKAGE_1, appInfo1);
         networkSuggestionsMap.put(TEST_PACKAGE_2, appInfo2);
-        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(TEST_UID_1))
+        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(TEST_UID_1))
                 .thenReturn(true);
-        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwner(TEST_UID_2))
+        when(mWifiPermissionsUtil.doesUidBelongToCurrentUserOrDeviceOwnerOrController(TEST_UID_2))
                 .thenReturn(false);
 
         mDataSource.fromDeserialized(networkSuggestionsMap);

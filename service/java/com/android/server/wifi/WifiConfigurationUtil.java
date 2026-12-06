@@ -25,6 +25,8 @@ import static android.net.wifi.hotspot2.PasspointConfiguration.MAX_URL_BYTES;
 import static com.android.server.wifi.util.GeneralUtil.longToBitset;
 import static com.android.server.wifi.util.NativeUtil.addEnclosingQuotes;
 
+import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.annotation.SuppressLint;
 import android.net.IpConfiguration;
 import android.net.MacAddress;
@@ -39,6 +41,8 @@ import android.net.wifi.WifiScanner;
 import android.net.wifi.WifiSsid;
 import android.net.wifi.hotspot2.PasspointConfiguration;
 import android.os.PatternMatcher;
+import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyManager;
 import android.text.TextUtils;
 import android.util.Log;
 import android.util.Pair;
@@ -303,6 +307,35 @@ public class WifiConfigurationUtil {
     }
 
     /**
+     * Compare existing and new WifiConfiguration objects after a network update and return if
+     * carrier or privileged settings (oemPaid, oemPrivate, carrierMerged, restricted, carrierId,
+     * subscriptionId, subscriptionGroup) have changed.
+     * @param existingConfig Existing WifiConfiguration object corresponding to the network.
+     * @param newConfig      New WifiConfiguration object corresponding to the network.
+     * @return true if any carrier or privileged setting changed.
+     */
+    public static boolean hasCarrierOrPrivilegedSettingsChanged(WifiConfiguration existingConfig,
+            WifiConfiguration newConfig) {
+        if (existingConfig == null) {
+            return newConfig.oemPaid
+                    || newConfig.oemPrivate
+                    || newConfig.carrierMerged
+                    || newConfig.restricted
+                    || newConfig.carrierId != TelephonyManager.UNKNOWN_CARRIER_ID
+                    || newConfig.subscriptionId != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                    || newConfig.getSubscriptionGroup() != null;
+        }
+        return newConfig.oemPaid != existingConfig.oemPaid
+                || newConfig.oemPrivate != existingConfig.oemPrivate
+                || newConfig.carrierMerged != existingConfig.carrierMerged
+                || newConfig.restricted != existingConfig.restricted
+                || newConfig.carrierId != existingConfig.carrierId
+                || newConfig.subscriptionId != existingConfig.subscriptionId
+                || !Objects.equals(newConfig.getSubscriptionGroup(),
+                existingConfig.getSubscriptionGroup());
+    }
+
+    /**
      * Compare existing and new WifiEnterpriseConfig objects after a network update and return if
      * credential parameters have changed or not.
      *
@@ -444,6 +477,9 @@ public class WifiConfigurationUtil {
             return true;
         }
         if (existingConfig.carrierId != newConfig.carrierId) {
+            return true;
+        }
+        if (existingConfig.subscriptionId != newConfig.subscriptionId) {
             return true;
         }
         if (hasEnterpriseConfigChanged(existingConfig.enterpriseConfig,
@@ -820,7 +856,7 @@ public class WifiConfigurationUtil {
         if (!validateSecurityParameters(config.getSecurityParamsList())) {
             return false;
         }
-        if (!validatePasspoint(config)) {
+        if (!validatePasspoint(config, isAdd)) {
             return false;
         }
         if (!validateNetworkSelectionStatus(config.getNetworkSelectionStatus())) {
@@ -888,7 +924,10 @@ public class WifiConfigurationUtil {
         return field == null || field.length() <= maxLength;
     }
 
-    private static boolean validatePasspoint(WifiConfiguration config) {
+    private static boolean validatePasspoint(WifiConfiguration config, boolean isAdd) {
+        if (isAdd && !config.isPasspoint() && config.getPasspointUniqueId() != null) {
+            return false;
+        }
         if (!validateStringField(config.FQDN, PasspointConfiguration.MAX_STRING_LENGTH)) {
             return false;
         }
@@ -1241,8 +1280,7 @@ public class WifiConfigurationUtil {
 
     private static boolean isSecurityParamsSupported(SecurityParams params) {
         final BitSet wifiFeatures = WifiInjector.getInstance()
-                .getActiveModeWarden().getPrimaryClientModeManager()
-                .getSupportedFeaturesBitSet();
+                .getActiveModeWarden().getSupportedFeatureSet();
         switch (params.getSecurityType()) {
             case WifiConfiguration.SECURITY_TYPE_SAE:
                 return wifiFeatures.get(WifiManager.WIFI_FEATURE_WPA3_SAE);
@@ -1419,5 +1457,24 @@ public class WifiConfigurationUtil {
      */
     public static String getSystemTrustStorePath() {
         return SYSTEM_CA_STORE_PATH;
+    }
+
+    /**
+     * Checks if the managed-related properties (isManaged or isLockedDown) have changed
+     * between the existing and new configurations.
+     *
+     * @param existingConfig The previous WifiConfiguration.
+     * @param newConfig The new WifiConfiguration.
+     * @return true if the status has effectively changed, false otherwise.
+     */
+    public static boolean hasManagedConfigChanged(
+            @Nullable WifiConfiguration existingConfig,
+            @NonNull WifiConfiguration newConfig) {
+        if (existingConfig == null) {
+            return newConfig.isManaged() || newConfig.isLockedDown();
+        }
+
+        return existingConfig.isLockedDown() != newConfig.isLockedDown()
+                || existingConfig.isManaged() != newConfig.isManaged();
     }
 }

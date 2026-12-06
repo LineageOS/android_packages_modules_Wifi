@@ -109,6 +109,7 @@ public class WifiScoreCardTest extends WifiBaseTest {
     @Mock Context mContext;
     @Mock Resources mResources;
     @Mock WifiGlobals mWifiGlobals;
+    @Mock ScoringParams mScoringParams;
 
     private WifiLinkLayerStats mOldLlStats;
     private WifiLinkLayerStats mNewLlStats;
@@ -151,7 +152,7 @@ public class WifiScoreCardTest extends WifiBaseTest {
         mWifiInfo.setMaxSupportedRxLinkSpeedMbps(866);
         millisecondsPass(0);
         mWifiScoreCard = new WifiScoreCard(mClock, "some seed", mDeviceConfigFacade,
-                mContext, mWifiGlobals);
+                mContext, mWifiGlobals, mScoringParams);
         mWifiScoreCard.mPersistentHistograms = true; // TODO - remove when ready
         when(mDeviceConfigFacade.getConnectionFailureHighThrPercent()).thenReturn(
                 DeviceConfigFacade.DEFAULT_CONNECTION_FAILURE_HIGH_THR_PERCENT);
@@ -182,6 +183,8 @@ public class WifiScoreCardTest extends WifiBaseTest {
         when(mDeviceConfigFacade.getDisconnectionNonlocalCountMin()).thenReturn(
                 DeviceConfigFacade.DEFAULT_DISCONNECTION_NONLOCAL_COUNT_MIN);
         when(mDeviceConfigFacade.getHealthMonitorMinRssiThrDbm()).thenReturn(
+                DeviceConfigFacade.DEFAULT_HEALTH_MONITOR_MIN_RSSI_THR_DBM);
+        when(mScoringParams.getEntryRssi(anyInt())).thenReturn(
                 DeviceConfigFacade.DEFAULT_HEALTH_MONITOR_MIN_RSSI_THR_DBM);
         when(mDeviceConfigFacade.getHealthMonitorRatioThrNumerator()).thenReturn(
                 DeviceConfigFacade.DEFAULT_HEALTH_MONITOR_RATIO_THR_NUMERATOR);
@@ -282,6 +285,9 @@ public class WifiScoreCardTest extends WifiBaseTest {
             assertEquals(i, mWifiScoreCard.getBssidBlocklistStreak(
                     mWifiInfo.getSSID(), mWifiInfo.getBSSID(), TEST_BSSID_FAILURE_REASON));
         }
+
+        // Verify that the blocklist streak for null SSID does not crash.
+        mWifiScoreCard.resetBssidBlocklistStreakForSsid(null);
 
         // Clear the blocklist streak for SSID_2
         mWifiScoreCard.resetBssidBlocklistStreakForSsid(mWifiInfo.getSSID());
@@ -899,6 +905,25 @@ public class WifiScoreCardTest extends WifiBaseTest {
         millisecondsPass(1000);
         mWifiScoreCard.noteConnectionFailure(mWifiInfo, -53, mWifiInfo.getSSID(),
                 WifiBlocklistMonitor.REASON_AP_UNABLE_TO_HANDLE_NEW_STA);
+    }
+
+    /**
+     * Check consecutive connection failure uses ScoringParams threshold.
+     */
+    @Test
+    public void testConsecutiveConnectionFailureUsesScoringParamsThreshold() throws Exception {
+        when(mDeviceConfigFacade.getHealthMonitorMinRssiThrDbm()).thenReturn(-70);
+        when(mScoringParams.getEntryRssi(anyInt())).thenReturn(-60);
+
+        mWifiScoreCard.noteConnectionAttempt(mWifiInfo, -53, mWifiInfo.getSSID());
+        mWifiScoreCard.noteConnectionFailure(mWifiInfo, -65, mWifiInfo.getSSID(),
+                WifiBlocklistMonitor.REASON_ASSOCIATION_TIMEOUT);
+
+        PerNetwork perNetwork = mWifiScoreCard.fetchByNetwork(mWifiInfo.getSSID());
+        NetworkConnectionStats dailyStats = perNetwork.getRecentStats();
+
+        assertEquals(1, dailyStats.getCount(CNT_CONNECTION_FAILURE));
+        assertEquals(0, dailyStats.getCount(CNT_CONSECUTIVE_CONNECTION_FAILURE));
     }
 
     /**
@@ -1582,7 +1607,7 @@ public class WifiScoreCardTest extends WifiBaseTest {
         // Use a temporary WifiScoreCard to build the proto, to avoid side-effects
         // on the instance under test.
         WifiScoreCard tempScoreCard = new WifiScoreCard(mClock, "some seed", mDeviceConfigFacade,
-                mContext, mWifiGlobals);
+                mContext, mWifiGlobals, mScoringParams);
         PerNetwork perNetwork = tempScoreCard.lookupNetwork(ssid);
         for (int freq : freqs) {
             perNetwork.addFrequency(freq);
@@ -1993,6 +2018,40 @@ public class WifiScoreCardTest extends WifiBaseTest {
                 perNetwork.getTxLinkBandwidthKbps());
         assertEquals(LINK_BANDWIDTH_INIT_KBPS[1][LINK_RX][signalLevel],
                 perNetwork.getRxLinkBandwidthKbps());
+    }
+
+    @Test
+    public void testUpdateBandwidthWithFilterAppliedExercisedUntilEnd() {
+        mWifiInfo.setRssi(-70);
+        mWifiInfo.setFrequency(2437);
+        mWifiScoreCard.noteConnectionAttempt(mWifiInfo, -53, mWifiInfo.getSSID());
+        PerNetwork perNetwork = mWifiScoreCard.lookupNetwork(mWifiInfo.getSSID());
+        mWifiScoreCard.noteIpConfiguration(mWifiInfo);
+        mOldLlStats.timeStampInMs = 7_000;
+        mNewLlStats.timeStampInMs = 10_000;
+
+        long txBytes = 2_000_000L;
+        long rxBytes = 4_000_000L;
+
+        // First update to set the initial filter value
+        mNewLlStats.on_time = 1000;
+        addTotalBytes(txBytes, rxBytes);
+        millisecondsPass(3_000);
+        perNetwork.updateLinkBandwidth(
+                mOldLlStats, mNewLlStats, mWifiInfo, mTotalTxBytes, mTotalRxBytes);
+
+        // Second update with DIFFERENT traffic stats to ensure filterInKbps != mFilterKbps
+        mOldLlStats.timeStampInMs = 10_000;
+        mNewLlStats.timeStampInMs = 13_000;
+        mNewLlStats.on_time = 2000;
+        txBytes = 3_000_000L;
+        rxBytes = 6_000_000L;
+        addTotalBytes(txBytes, rxBytes);
+        millisecondsPass(3_000);
+        perNetwork.updateLinkBandwidth(
+                mOldLlStats, mNewLlStats, mWifiInfo, mTotalTxBytes, mTotalRxBytes);
+
+        assertTrue(perNetwork.getRxLinkBandwidthKbps() > 0);
     }
 
     @Test

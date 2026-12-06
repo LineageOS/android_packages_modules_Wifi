@@ -18,13 +18,12 @@ package android.net.wifi.aware;
 
 import static android.net.wifi.aware.Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128;
 
-import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.os.Parcel;
 import android.os.Parcelable;
 
-import com.android.wifi.flags.Flags;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -93,7 +92,6 @@ public final class AwarePairingConfig implements Parcelable {
      * the framework.
      * Defined as per Wi-Fi Aware specifications version 4.0 Section 9.5.21.7
      */
-    @FlaggedApi(Flags.FLAG_SEND_SERVICE_SPECIFIC_INFO_IN_BOOTSTRAPPING_REQUEST)
     public static final int PAIRING_BOOTSTRAPPING_SERVICE_MANAGED = 1 << 14;
     /**
      * Aware Pairing bootstrapping method skipped.
@@ -101,16 +99,16 @@ public final class AwarePairingConfig implements Parcelable {
      * does not need the pairing bootstrapping handshakes.
      * Defined as per Wi-Fi Aware specifications version 4.0 Section 9.5.21.7
      */
-    @FlaggedApi(Flags.FLAG_SEND_SERVICE_SPECIFIC_INFO_IN_BOOTSTRAPPING_REQUEST)
     public static final int PAIRING_BOOTSTRAPPING_SKIPPED = 1 << 15;
+
     /**
      * This is used for the boundary check and should be the max value of the bitmap + 1.
-     * @hide
      */
+    @Hide
     public static final int PAIRING_BOOTSTRAPPING_MAX = 1 << 16;
 
 
-    /** @hide */
+    @Hide
     @IntDef(flag = true, prefix = {"PAIRING_BOOTSTRAPPING_"}, value = {
             PAIRING_BOOTSTRAPPING_OPPORTUNISTIC,
             PAIRING_BOOTSTRAPPING_PIN_CODE_DISPLAY,
@@ -128,6 +126,19 @@ public final class AwarePairingConfig implements Parcelable {
     @Retention(RetentionPolicy.SOURCE)
     public @interface BootstrappingMethod {
     }
+
+    @Hide
+    @IntDef(
+            flag = true,
+            prefix = {"PAIRING_BOOTSTRAPPING_"},
+            value = {
+                PAIRING_BOOTSTRAPPING_PIN_CODE_DISPLAY,
+                PAIRING_BOOTSTRAPPING_PASSPHRASE_DISPLAY,
+                PAIRING_BOOTSTRAPPING_PIN_CODE_KEYPAD,
+                PAIRING_BOOTSTRAPPING_PASSPHRASE_KEYPAD
+            })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface OffloadedBootstrappingMethod {}
 
     private final boolean mPairingSetup;
     private final boolean mPairingCache;
@@ -170,7 +181,6 @@ public final class AwarePairingConfig implements Parcelable {
     /**
      * Get the supported cipher suites in this config.
      */
-    @FlaggedApi(Flags.FLAG_AWARE_PAIRING)
     @Characteristics.WifiAwarePairingCipherSuites
     public int getSupportedCipherSuites() {
         return mCipherSuites;
@@ -178,8 +188,8 @@ public final class AwarePairingConfig implements Parcelable {
 
     /**
      * Verifies that the contents of the AwarePairingConfig are valid
-     * @hide
      */
+    @Hide
     public boolean assertValid(Characteristics characteristics) {
         if (mBootstrappingMethods < 0 || mBootstrappingMethods >= PAIRING_BOOTSTRAPPING_MAX) {
             return false;
@@ -217,7 +227,7 @@ public final class AwarePairingConfig implements Parcelable {
                 + ", mCipherSuites=" + mCipherSuites + "]";
     }
 
-    /** @hide */
+    @Hide
     public AwarePairingConfig(boolean setup, boolean cache, boolean verification, int method,
             int cipherSuites) {
         mPairingSetup = setup;
@@ -227,7 +237,7 @@ public final class AwarePairingConfig implements Parcelable {
         mCipherSuites = cipherSuites;
     }
 
-    /** @hide */
+    @Hide
     protected AwarePairingConfig(@NonNull Parcel in) {
         mPairingSetup = in.readBoolean();
         mPairingCache = in.readBoolean();
@@ -320,7 +330,6 @@ public final class AwarePairingConfig implements Parcelable {
          * @param cipherSuites cipher suites supported
          * @return the current {@link Builder} builder, enabling chaining of builder methods.
          */
-        @FlaggedApi(Flags.FLAG_AWARE_PAIRING)
         @NonNull public Builder setSupportedCipherSuites(
                 @Characteristics.WifiAwarePairingCipherSuites int cipherSuites) {
             mCipherSuites = cipherSuites;

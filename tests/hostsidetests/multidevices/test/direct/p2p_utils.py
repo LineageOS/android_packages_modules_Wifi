@@ -29,6 +29,31 @@ from direct import constants
 
 _DEFAULT_TIMEOUT = datetime.timedelta(seconds=45)
 _GROUP_OWNER_DISCOVERY_TIMEOUT = datetime.timedelta(seconds=60)
+_DEFAULT_DISCOVERY_TIMEOUT_SEC = 15
+
+def frequency_to_channel(frequency_mhz: int) -> int:
+    """Converts a frequency in MHz to its corresponding channel number."""
+    if 2412 <= frequency_mhz <= 2484:
+        if frequency_mhz == 2484:
+            return 14
+        return (frequency_mhz - 2407) // 5
+    elif 5170 <= frequency_mhz <= 5825:
+        return (frequency_mhz - 5000) // 5
+    elif 5955 <= frequency_mhz <= 7115:
+        return (frequency_mhz - 5950) // 5
+    else:
+        raise ValueError(f"Unsupported frequency: {frequency_mhz} MHz")
+
+
+def is_6g_p2p_supported(ad: android_device.AndroidDevice) -> bool:
+    """Checks if P2P on 6 GHz band is supported."""
+    # Check if the device has usable 6 GHz P2P channels for GO mode.
+    # WIFI_BAND_6_GHZ = 8, OP_MODE_WIFI_DIRECT_GO = 8
+    usable_6g_channels = ad.wifi.wifiGetUsableChannels(
+        constants.WifiBand.WIFI_BAND_6_GHZ,
+        constants.WifiAvailableChannelMode.OP_MODE_WIFI_DIRECT_GO,
+    )
+    return len(usable_6g_channels) > 0
 
 @dataclasses.dataclass
 class DeviceState:
@@ -148,6 +173,80 @@ def _request_persistent_group_info(
     return groups
 
 
+def request_group_info(
+    ad: android_device.AndroidDevice,
+) -> constants.WifiP2pGroup:
+    """Requests p2p group information."""
+    callback_handler = ad.wifi.wifiP2pRequestGroupInfo()
+    event = callback_handler.waitAndGet(
+        event_name=constants.ON_GROUP_INFO_AVAILABLE,
+        timeout=_DEFAULT_TIMEOUT.total_seconds(),
+    )
+    return constants.WifiP2pGroup.from_dict(
+        event.data[constants.EVENT_KEY_P2P_GROUP]
+    )
+
+
+def verify_p2p_connection_info(
+    ad: android_device.AndroidDevice,
+    info: constants.WifiP2pConnectionInfo,
+    check_nss: bool = False,
+) -> None:
+    """Verifies p2p connection info is valid.
+
+    Reference to WifiP2pConnectionInfo.
+    """
+    ad.log.info('Verifying p2p connection info: %s', info)
+
+    # wifi_standard corresponds to ScanResult#WIFI_STANDARD_*.
+    # 11AX and above are not supported in WFD-R1. However, some oem implementation
+    # or chip vendor driver might report 11ax under some circumstances. Relax the
+    # check to allow 11ax as well.
+    expected_standards = [
+        constants.WifiStandard.WIFI_STANDARD_LEGACY,
+        constants.WifiStandard.WIFI_STANDARD_11N,
+        constants.WifiStandard.WIFI_STANDARD_11AC,
+        constants.WifiStandard.WIFI_STANDARD_11AX,
+    ]
+    if ad.wifi.wifiP2pIsWiFiDirectR2Supported():
+        expected_standards.append(constants.WifiStandard.WIFI_STANDARD_11BE)
+    asserts.assert_in(
+        info.wifi_standard,
+        expected_standards,
+        f'{ad} expected wifi standard to be in {expected_standards}, got {info.wifi_standard}',
+    )
+
+    # channel_width corresponds to ScanResult#CHANNEL_WIDTH_*.
+    expected_widths = [
+        constants.ChannelWidth.CHANNEL_WIDTH_20MHZ,
+        constants.ChannelWidth.CHANNEL_WIDTH_40MHZ,
+        constants.ChannelWidth.CHANNEL_WIDTH_80MHZ,
+    ]
+    if ad.wifi.wifiP2pIsWiFiDirectR2Supported():
+        expected_widths.extend([
+            constants.ChannelWidth.CHANNEL_WIDTH_160MHZ,
+            constants.ChannelWidth.CHANNEL_WIDTH_320MHZ,
+        ])
+    asserts.assert_in(
+        info.channel_width,
+        expected_widths,
+        f'{ad} expected channel width to be in {expected_widths}, got {info.channel_width}',
+    )
+
+    if check_nss:
+        # 0 is unspecified. If specified, the framework ensures it is between 1 and 4.
+        asserts.assert_in(
+            info.tx_nss,
+            range(1, 5),
+            f'{ad} expected tx_nss to be between 1 and 4, got {info.tx_nss}',
+        )
+        asserts.assert_in(
+            info.rx_nss,
+            range(1, 5),
+            f'{ad} expected rx_nss to be between 1 and 4, got {info.rx_nss}',
+        )
+
+
 def _get_p2p_device(
     ad: android_device.AndroidDevice,
 ) -> constants.WifiP2pDevice:
@@ -231,6 +330,7 @@ def discover_p2p_peer(
 def discover_group_owner(
     client: DeviceState,
     group_owner_address: str,
+    frequency: int | None = None,
 ) -> constants.WifiP2pDevice:
     """Initiates p2p peer discovery for the client to find expected group owner.
 
@@ -240,6 +340,7 @@ def discover_group_owner(
     Args:
         client: The device acts as p2p client.
         group_owner_address: The expected MAC address of the group owner.
+        frequency: The expected operating frequency of the group owner.
 
     Returns:
         The peer p2p device discovered on the client.
@@ -249,8 +350,6 @@ def discover_group_owner(
     )
     # Clear events in broadcast receiver before initiating peer discovery.
     _clear_events(client, constants.WIFI_P2P_PEERS_CHANGED_ACTION)
-
-    client.ad.wifi.wifiP2pDiscoverPeers()
 
     # Wait until found the p2p peer device with expected MAC address. It must
     # be a group owner.
@@ -266,17 +365,40 @@ def discover_group_owner(
         ]
         return filtered_peers
 
-    try:
-        event = client.broadcast_receiver.waitForEvent(
-            event_name=constants.WIFI_P2P_PEERS_CHANGED_ACTION,
-            predicate=lambda event: len(_filter_target_group_owner(event)) > 0,
-            timeout=_GROUP_OWNER_DISCOVERY_TIMEOUT.total_seconds(),
-        )
-    except errors.CallbackHandlerTimeoutError as e:
-        asserts.fail(
-            f'{client.ad} did not find the group owner device. Expected group '
-            f'owner MAC: {group_owner_address}.'
-        )
+    max_retries = 3 if frequency is None else 1  # Scanning a single frequency is likely faster and less prone to missing the target on a full sweep
+    timeout = _DEFAULT_DISCOVERY_TIMEOUT_SEC if frequency is None else _GROUP_OWNER_DISCOVERY_TIMEOUT.total_seconds()
+
+    event = None
+    for attempt in range(max_retries):
+        if frequency:
+            client.ad.wifi.wifiP2pDiscoverPeersOnSpecificFrequency(frequency)
+        else:
+            client.ad.wifi.wifiP2pDiscoverPeers()
+
+        try:
+            event = client.broadcast_receiver.waitForEvent(
+                event_name=constants.WIFI_P2P_PEERS_CHANGED_ACTION,
+                predicate=lambda event: len(_filter_target_group_owner(event)) > 0,
+                timeout=timeout,
+            )
+            break
+        except errors.CallbackHandlerTimeoutError as e:
+            if attempt < max_retries - 1:
+                client.ad.log.debug(
+                    'Discovery timed out. Stopping peer discovery and retrying '
+                    f'({attempt + 1}/{max_retries}).'
+                )
+                try:
+                    client.ad.wifi.wifiP2pStopPeerDiscovery()
+                except errors.ApiError as ex:
+                    client.ad.log.warning(f'Failed to stop peer discovery: {ex}')
+                time.sleep(1)
+                _clear_events(client, constants.WIFI_P2P_PEERS_CHANGED_ACTION)
+            else:
+                asserts.fail(
+                    f'{client.ad} did not find the group owner device. Expected group '
+                    f'owner MAC: {group_owner_address}.'
+                )
 
     # There should be only one expected p2p peer.
     peers = _filter_target_group_owner(event)
@@ -295,15 +417,80 @@ def discover_group_owner(
 
 def create_group(
     device: DeviceState, config: constants.WifiP2pConfig | None = None
-):
-    """Creates a Wi-Fi p2p group on the given device."""
+) -> int | None:
+    """Creates a Wi-Fi p2p group on the given device.
+
+    Returns:
+        The frequency of the created group.
+    """
     _clear_events(device, constants.WIFI_P2P_CONNECTION_CHANGED_ACTION)
 
     config = config.to_dict() if config else None
     device.ad.wifi.wifiP2pCreateGroup(config)
 
     # Wait until groupFormed=True
-    _wait_connection_notice(device.broadcast_receiver)
+    event = _wait_connection_notice(device.broadcast_receiver)
+    try:
+        p2p_group = constants.WifiP2pGroup.from_dict(
+            event.data[constants.EVENT_KEY_P2P_GROUP]
+        )
+        return p2p_group.frequency
+    except KeyError:
+        return None
+
+
+def _capture_failure_and_raise(
+    requester: DeviceState,
+    responder: DeviceState,
+    hsv_output_path: str | None = None,
+) -> None:
+    wifi_test_utils.capture_hsv_snapshot(
+        requester.ad,
+        prefix='p2p_connect_failure_requester',
+        output_path=hsv_output_path,
+    )
+    wifi_test_utils.capture_hsv_snapshot(
+        responder.ad,
+        prefix='p2p_connect_failure_responder',
+        output_path=hsv_output_path,
+    )
+    raise
+
+
+def _p2p_connect_with_bootstrapping(
+    requester: DeviceState,
+    responder: DeviceState,
+    config: constants.WifiP2pConfig,
+    hsv_output_path: str | None = None,
+) -> None:
+    # Set channels on responder to match the target frequency first
+    freq_mhz = config.group_operating_frequency
+    if freq_mhz:
+        # 5945 MHz is the start of the 6 GHz band.
+        # For legacy 2.4/5 GHz frequencies (< 5945 MHz), the operating channel is set.
+        # For 6 GHz frequencies (>= 5945 MHz), setting operating channel to a channel number
+        # triggers a legacy mapping bug in the Java framework that blocks 6 GHz.
+        # Setting the operating channel to 0 avoids the legacy mapping logic and disallowed
+        # frequencies blocking, while still configuring the listen channel to 6 so the
+        # responder listens on the correct social channel.
+        channel_num = frequency_to_channel(freq_mhz) if freq_mhz < 5945 else 0
+        responder.ad.wifi.wifiP2pSetChannels(6, channel_num)
+        responder.ad.log.info(
+            f'Set listen channel to 6 and operating channel to {channel_num} on responder.'
+        )
+
+    # Initiate connection from requester
+    requester.ad.wifi.wifiP2pConnect(config.to_dict())
+    requester.ad.log.info('Sent P2P connect invitation to responder.')
+
+    # Accept the invitation on responder
+    try:
+        responder.ad.wifi.wifiP2pAcceptInvitation(
+            requester.p2p_device.device_name
+        )
+        responder.ad.log.info('Accepted connect invitation.')
+    except errors.ApiError:
+        _capture_failure_and_raise(requester, responder, hsv_output_path)
 
 
 def p2p_connect(
@@ -311,6 +498,7 @@ def p2p_connect(
     responder: DeviceState,
     config: constants.WifiP2pConfig,
     hsv_output_path: str | None = None,
+    wait_for_peer_connected: bool = True,
 ) -> None:
     """Establishes Wi-Fi p2p connection with WPS configuration.
 
@@ -337,50 +525,44 @@ def p2p_connect(
     _clear_events(responder, constants.WIFI_P2P_PEERS_CHANGED_ACTION)
     _clear_events(responder, constants.WIFI_P2P_CONNECTION_CHANGED_ACTION)
 
-    requester.ad.wifi.wifiP2pConnect(config.to_dict())
-    requester.ad.log.info('Sent P2P connect invitation to responder.')
-    # Connect with WPS config requires user inetraction through UI.
-    try:
-        if config.wps_setup == constants.WpsInfo.PBC:
-            responder.ad.wifi.wifiP2pAcceptInvitation(
-                requester.p2p_device.device_name
-            )
-            responder.ad.log.info('Accepted connect invitation.')
-        elif config.wps_setup == constants.WpsInfo.DISPLAY:
-            pin = requester.ad.wifi.wifiP2pGetPinCode(
-                responder.p2p_device.device_name
-            )
-            requester.ad.log.info('p2p connection PIN code: %s', pin)
-            responder.ad.wifi.wifiP2pEnterPin(pin, requester.p2p_device.device_name)
-            responder.ad.log.info('Enetered PIN code.')
-        elif config.wps_setup == constants.WpsInfo.KEYPAD:
-            pin = responder.ad.wifi.wifiP2pGetKeypadPinCode(
-                requester.p2p_device.device_name
-            )
-            responder.ad.log.info('p2p connection Keypad PIN code: %s', pin)
-            requester.ad.wifi.wifiP2pEnterPin(pin, responder.p2p_device.device_name)
-            requester.ad.log.info('Enetered Keypad PIN code.')
-        elif config.wps_setup is not None:
-            asserts.fail(f'Unsupported WPS configuration: {config.wps_setup}')
-    except errors.ApiError:
-        wifi_test_utils.capture_hsv_snapshot(
-            requester.ad,
-            prefix='p2p_connect_failure_requester',
-            output_path=hsv_output_path,
-        )
-        wifi_test_utils.capture_hsv_snapshot(
-            responder.ad,
-            prefix='p2p_connect_failure_responder',
-            output_path=hsv_output_path,
-        )
-        raise
+    if config.pairing_bootstrapping_config is not None:
+        _p2p_connect_with_bootstrapping(requester, responder, config, hsv_output_path)
+    else:
+        requester.ad.wifi.wifiP2pConnect(config.to_dict())
+        requester.ad.log.info('Sent P2P connect invitation to responder.')
+        # Connect with WPS config requires user interaction through UI.
+        try:
+            if config.wps_setup == constants.WpsInfo.PBC:
+                responder.ad.wifi.wifiP2pAcceptInvitation(
+                    requester.p2p_device.device_name
+                )
+                responder.ad.log.info('Accepted connect invitation.')
+            elif config.wps_setup == constants.WpsInfo.DISPLAY:
+                pin = requester.ad.wifi.wifiP2pGetPinCode(
+                    responder.p2p_device.device_name
+                )
+                requester.ad.log.info('p2p connection PIN code: %s', pin)
+                responder.ad.wifi.wifiP2pEnterPin(pin, requester.p2p_device.device_name)
+                responder.ad.log.info('Enetered PIN code.')
+            elif config.wps_setup == constants.WpsInfo.KEYPAD:
+                pin = responder.ad.wifi.wifiP2pGetKeypadPinCode(
+                    requester.p2p_device.device_name
+                )
+                responder.ad.log.info('p2p connection Keypad PIN code: %s', pin)
+                requester.ad.wifi.wifiP2pEnterPin(pin, responder.p2p_device.device_name)
+                requester.ad.log.info('Enetered Keypad PIN code.')
+            elif config.wps_setup is not None:
+                asserts.fail(f'Unsupported WPS configuration: {config.wps_setup}')
+        except errors.ApiError:
+            _capture_failure_and_raise(requester, responder, hsv_output_path)
 
     # Check p2p status on requester.
     _wait_connection_notice(requester.broadcast_receiver)
-    _wait_peer_connected(
-        requester.broadcast_receiver,
-        responder.p2p_device.device_address,
-    )
+    if wait_for_peer_connected:
+        _wait_peer_connected(
+            requester.broadcast_receiver,
+            responder.p2p_device.device_address,
+        )
     requester.ad.log.debug(
         'Connected with device %s through wifi p2p.',
         responder.p2p_device.device_address,
@@ -388,10 +570,11 @@ def p2p_connect(
 
     # Check p2p status on responder.
     _wait_connection_notice(responder.broadcast_receiver)
-    _wait_peer_connected(
-        responder.broadcast_receiver,
-        requester.p2p_device.device_address,
-    )
+    if wait_for_peer_connected:
+        _wait_peer_connected(
+            responder.broadcast_receiver,
+            requester.p2p_device.device_address,
+        )
     responder.ad.log.debug(
         'Connected with device %s through wifi p2p.',
         requester.p2p_device.device_address,
@@ -493,14 +676,16 @@ def _wait_connection_notice(
         predicate=_is_group_formed,
         timeout=_DEFAULT_TIMEOUT.total_seconds(),
     )
+    return event
 
 
-def remove_group_and_verify_disconnected(
+def remove_group(
     requester: DeviceState,
     responder: DeviceState,
     is_group_negotiation: bool,
+    verify_peer_list: bool = False,
 ):
-    """Stops p2p connection and verifies disconnection status on devices."""
+    """Stops p2p connection and verifies disconnection status."""
     logging.info('Stopping wifi p2p connection.')
 
     # Clear events in broadcast receiver.
@@ -514,9 +699,10 @@ def remove_group_and_verify_disconnected(
 
     # Check p2p status on requester.
     _wait_disconnection_notice(requester.broadcast_receiver)
-    _wait_peer_disconnected(
-        requester.broadcast_receiver, responder.p2p_device.device_address
-    )
+    if verify_peer_list:
+        _wait_peer_disconnected(
+            requester.broadcast_receiver, responder.p2p_device.device_address
+        )
     requester.ad.log.debug(
         'Disconnected with device %s through wifi p2p.',
         responder.p2p_device.device_address,
@@ -525,15 +711,31 @@ def remove_group_and_verify_disconnected(
     # Check p2p status on responder.
     if is_group_negotiation:
         _wait_disconnection_notice(responder.broadcast_receiver)
-    _wait_peer_disconnected(
-        responder.broadcast_receiver, requester.p2p_device.device_address
-    )
+    if verify_peer_list:
+        _wait_peer_disconnected(
+            responder.broadcast_receiver, requester.p2p_device.device_address
+        )
     responder.ad.log.debug(
         'Disconnected with device %s through wifi p2p.',
         requester.p2p_device.device_address,
     )
 
     logging.info('Stopped wifi p2p connection.')
+
+
+def remove_group_and_verify_disconnected(
+    requester: DeviceState,
+    responder: DeviceState,
+    is_group_negotiation: bool,
+    verify_peer_list: bool = True,
+):
+    """Stops p2p connection and verifies disconnection status on devices."""
+    remove_group(
+        requester,
+        responder,
+        is_group_negotiation,
+        verify_peer_list=verify_peer_list,
+    )
 
 
 def _wait_disconnection_notice(broadcast_receiver):
@@ -919,3 +1121,38 @@ def _check_no_discovered_service(
         event,
         f'{ad} should not discover p2p service. Discovered: {event}',
     )
+
+
+def add_usd_service(
+    responder: DeviceState,
+    frequency_mhz: int,
+    usd_config: dict = constants.TEST_USD_CONFIG,
+) -> None:
+    """Sets up a P2P USD service on the responder device."""
+    responder.ad.log.info('Setting up p2p local USD service.')
+    advertisement_config = {
+        'frequencyMhz': frequency_mhz
+    }
+    responder.ad.wifi.wifiP2pStartUsdBasedLocalServiceAdvertisement(
+        usd_config, advertisement_config
+    )
+
+
+def discover_usd_service(
+    requester: DeviceState,
+    frequency_mhz: int,
+    usd_config: dict = constants.TEST_USD_CONFIG,
+) -> callback_handler_v2.CallbackHandlerV2:
+    """Starts USD service discovery on the requester device."""
+    requester.ad.log.info('Setting USD service listener.')
+    usd_handler = requester.ad.wifi.wifiP2pSetUsdServiceResponseListener()
+
+    requester.ad.log.info('Adding USD service request on requester.')
+    requester.ad.wifi.wifiP2pAddUsdServiceRequest(usd_config)
+
+    requester.ad.log.info('Initiating USD service discovery.')
+    discovery_config = {
+        'frequenciesMhz': [frequency_mhz]
+    }
+    requester.ad.wifi.wifiP2pDiscoverUsdBasedServices(discovery_config)
+    return usd_handler

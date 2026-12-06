@@ -62,14 +62,15 @@ SPLandroid/net/wifi/WifiInfo;->-$$Nest$fputmTxRetriedTxPacketsPerSecond(Landroid
 SPLandroid/net/wifi/WifiInfo;->-$$Nest$fputmVendorData(Landroid/net/wifi/WifiInfo;Ljava/util/List;)V
 SPLandroid/net/wifi/WifiInfo;->-$$Nest$fputmWifiStandard(Landroid/net/wifi/WifiInfo;I)V
 HSPLandroid/net/wifi/WifiInfo;-><init>()V
-HSPLandroid/net/wifi/WifiInfo;->setFrequency(I)V
+SPLandroid/net/wifi/WifiInfo;->setFrequency(I)V
+SPLandroid/net/wifi/WifiInfo;->setInetAddress(Ljava/net/InetAddress;)V
 SPLandroid/net/wifi/WifiInfo;->setLinkSpeed(I)V
 SPLandroid/net/wifi/WifiInfo;->setNetworkId(I)V
 HSPLandroid/net/wifi/WifiInfo;->setRssi(I)V
 SPLandroid/net/wifi/WifiInfo;->setRxLinkSpeedMbps(I)V
 SPLandroid/net/wifi/WifiInfo;->setTxLinkSpeedMbps(I)V
 HSPLcom/android/wifi/x/com/android/modules/utils/build/SdkLevel;->isAtLeastS()Z
-SPLcom/android/wifi/x/com/android/modules/utils/build/SdkLevel;->isAtLeastT()Z
+HSPLcom/android/wifi/x/com/android/modules/utils/build/SdkLevel;->isAtLeastT()Z
 Landroid/net/wifi/IWifiManager$Stub;
 Landroid/net/wifi/IWifiManager;
 Landroid/net/wifi/IWifiScanner$Stub;
@@ -140,6 +141,7 @@ Landroid/net/wifi/rtt/WifiRttManager;
 Landroid/net/wifi/usd/IUsdManager$Stub;
 Landroid/net/wifi/usd/IUsdManager;
 Landroid/net/wifi/usd/UsdManager;
+Landroid/net/wifi/util/Environment$$ExternalSyntheticBackportWithForwarding0;
 Landroid/net/wifi/util/Environment;
 Landroid/net/wifi/util/HexEncoding;
 Lcom/android/wifi/x/android/net/wifi/flags/FeatureFlags;

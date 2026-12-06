@@ -21,7 +21,6 @@ from android.platform.test.annotations import ApiTest
 from direct import constants
 from direct import p2p_utils
 from mobly import asserts
-from mobly import base_test
 from mobly import records
 from mobly import test_runner
 from mobly import utils
@@ -29,8 +28,12 @@ from mobly.controllers import android_device
 from snippet_uiautomator import uiautomator
 
 import wifi_test_utils
+from direct.wifi_direct_test_base import WifiDirectTestBase
+from direct.flag_decorators import requires_p2p_r2, requires_p2p_6g
 
 _SERVICE_DISCOVER_RETRY = 3
+
+
 @ApiTest(
     [
         "android.net.wifi.p2p.WifiP2pManager#discoverServices(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pManager.ActionListener)",
@@ -41,7 +44,7 @@ _SERVICE_DISCOVER_RETRY = 3
         "android.net.wifi.p2p.WifiP2pManager#clearServiceRequests(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pManager.ActionListener)"
     ]
 )
-class ServiceDiscoveryTest(base_test.BaseTestClass):
+class ServiceDiscoveryTest(WifiDirectTestBase):
     """Test cases for Wi-Fi p2p service discovery.
 
     Test Preconditions:
@@ -50,33 +53,15 @@ class ServiceDiscoveryTest(base_test.BaseTestClass):
     Test steps are described in the docstring of each test case.
     """
 
-    ads: Sequence[android_device.AndroidDevice]
     responder_ad: android_device.AndroidDevice
     requester_ad: android_device.AndroidDevice
 
-    def setup_class(self) -> None:
-        super().setup_class()
-        self.ads = self.register_controller(android_device, min_number=2)
-        utils.concurrent_exec(
-            self._setup_device,
-            param_list=[[ad] for ad in self.ads],
-            raise_on_exception=True,
-        )
+    def setup_roles(self) -> None:
         self.responder_ad, self.requester_ad, *_ = self.ads
         self.responder_ad.debug_tag = (
             f'{self.responder_ad.serial}-Responder'
         )
         self.requester_ad.debug_tag = f'{self.requester_ad.serial}-Requester'
-
-    def _setup_device(self, ad: android_device.AndroidDevice) -> None:
-        ad.load_snippet('wifi', constants.WIFI_SNIPPET_PACKAGE_NAME)
-        # set the wifi snippet to foreground
-        ad.wifi.utilityBringToForeground()
-        # Load snippet UiAutomator
-        ad.ui = uiautomator.UiDevice(ui=ad.wifi)
-        wifi_test_utils.enable_wifi_verbose_logging(ad)
-        wifi_test_utils.set_screen_on_and_unlock(ad)
-        wifi_test_utils.restart_wifi_and_disable_connection_scan(ad)
 
     def test_search_all_services_01(self) -> None:
         """Searches all p2p services with API
@@ -613,7 +598,7 @@ class ServiceDiscoveryTest(base_test.BaseTestClass):
         """Sets up P2P services on the responder device.
 
         This method adds local UPNP and Bonjour services to the responder device and
-        initiates peer discovery.
+        forces it to enter listen state.
         """
         responder.ad.log.info('Setting up p2p local services UpnP and Bonjour.')
         p2p_utils.add_upnp_local_service(
@@ -625,7 +610,8 @@ class ServiceDiscoveryTest(base_test.BaseTestClass):
         p2p_utils.add_bonjour_local_service(
             responder, constants.ServiceData.DEFAULT_AFP_SERVICE_CONF
         )
-        responder.ad.wifi.wifiP2pDiscoverPeers()
+        responder.ad.wifi.wifiP2pStartListening()
+
 
     def _setup_wifi_p2p(self):
         logging.info('Initializing Wi-Fi p2p.')
@@ -633,30 +619,78 @@ class ServiceDiscoveryTest(base_test.BaseTestClass):
         requester = p2p_utils.setup_wifi_p2p(self.requester_ad)
         return requester, responder
 
-    def _teardown_wifi_p2p(self, ad: android_device.AndroidDevice):
+
+
+
+    def _test_usd_based_service_discovery(self, frequency_mhz: int) -> None:
+        """Helper to test USD-based service discovery on a specific frequency."""
+        requester, responder = self._setup_wifi_p2p()
+
+        # Step 2: Responder advertises the USD service
+        p2p_utils.add_usd_service(responder, frequency_mhz)
+
+        # Step 3 & 4: Requester sets listener, adds request and starts discovery
+        usd_handler = p2p_utils.discover_usd_service(requester, frequency_mhz)
+
+        # Step 5: Verify the service was discovered
         try:
-            p2p_utils.teardown_wifi_p2p(ad)
-        finally:
-            ad.services.create_output_excerpts_all(self.current_test_info)
+            event = usd_handler.waitAndGet(
+                event_name='onUsdBasedServiceAvailable', timeout=30
+            )
+            requester.ad.log.info(
+                'Discovered USD service on %d MHz: %s', frequency_mhz, event.data
+            )
+            asserts.assert_equal(
+                event.data['src_device_address'],
+                responder.p2p_device.device_address
+            )
+            # TODO: Expected protocol_type is constants.TEST_USD_CONFIG['serviceProtocolType'] (1).
+            # However, due to a driver/firmware bug in USD offload, the device
+            # always transmits 0 on the air. Needs driver/firmware investigation.
+            # asserts.assert_equal(
+            #     event.data['protocol_type'],
+            #     constants.TEST_USD_CONFIG['serviceProtocolType']
+            # )
+            asserts.assert_equal(
+                event.data['specific_info'],
+                constants.TEST_USD_CONFIG['serviceSpecificInfo']
+            )
 
-    def teardown_test(self) -> None:
-        utils.concurrent_exec(
-            self._teardown_wifi_p2p,
-            param_list=[[ad] for ad in self.ads],
-            raise_on_exception=False,
-        )
+        except Exception as e:
+            asserts.fail(
+                f'{requester.ad} USD service discovery on {frequency_mhz} MHz failed: {e}'
+            )
 
-    def teardown_class(self):
-        utils.concurrent_exec(
-            wifi_test_utils.restore_wifi_auto_join,
-            param_list=[[ad] for ad in self.ads],
-            raise_on_exception=True,
-        )
+    @ApiTest([
+        'android.net.wifi.p2p.WifiP2pManager#discoverUsdBasedServices(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pUsdBasedServiceDiscoveryConfig, android.net.wifi.p2p.WifiP2pManager.ActionListener)',
+        'android.net.wifi.p2p.WifiP2pManager#addServiceRequest(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pManager.WifiP2pServiceRequest, android.net.wifi.p2p.WifiP2pManager.ActionListener)',
+        'android.net.wifi.p2p.WifiP2pManager#setServiceResponseListener(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pManager.ServiceResponseListener)',
+    ])
+    @requires_p2p_r2
+    def test_usd_based_service_discovery(self) -> None:
+        """Searches for a USD-based p2p service."""
+        self._test_usd_based_service_discovery(2437)
 
-    def on_fail(self, record: records.TestResult) -> None:
-        wifi_test_utils.take_bug_reports(
-            self.ads, destination=self.current_test_info.output_path
-        )
+    @ApiTest([
+        'android.net.wifi.p2p.WifiP2pManager#discoverUsdBasedServices(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pUsdBasedServiceDiscoveryConfig, android.net.wifi.p2p.WifiP2pManager.ActionListener)',
+        'android.net.wifi.p2p.WifiP2pManager#addServiceRequest(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pManager.WifiP2pServiceRequest, android.net.wifi.p2p.WifiP2pManager.ActionListener)',
+        'android.net.wifi.p2p.WifiP2pManager#setServiceResponseListener(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pManager.ServiceResponseListener)',
+    ])
+    @requires_p2p_r2
+    def test_usd_based_service_discovery_5g(self) -> None:
+        """Searches for a USD-based p2p service on 5 GHz frequency (5180 MHz)."""
+        self._test_usd_based_service_discovery(5180)
+
+    @ApiTest([
+        'android.net.wifi.p2p.WifiP2pManager#discoverUsdBasedServices(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pUsdBasedServiceDiscoveryConfig, android.net.wifi.p2p.WifiP2pManager.ActionListener)',
+        'android.net.wifi.p2p.WifiP2pManager#addServiceRequest(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pManager.WifiP2pServiceRequest, android.net.wifi.p2p.WifiP2pManager.ActionListener)',
+        'android.net.wifi.p2p.WifiP2pManager#setServiceResponseListener(android.net.wifi.p2p.WifiP2pManager.Channel, android.net.wifi.p2p.WifiP2pManager.ServiceResponseListener)',
+    ])
+    @requires_p2p_r2
+    @requires_p2p_6g
+    def test_usd_based_service_discovery_6g(self) -> None:
+        """Searches for a USD-based p2p service on 6 GHz frequency (5955 MHz)."""
+        self._test_usd_based_service_discovery(5955)
 
 
 if __name__ == '__main__':

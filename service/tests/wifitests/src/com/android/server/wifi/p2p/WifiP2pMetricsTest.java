@@ -33,6 +33,7 @@ import androidx.test.filters.SmallTest;
 import com.android.dx.mockito.inline.extended.ExtendedMockito;
 import com.android.server.wifi.Clock;
 import com.android.server.wifi.WifiBaseTest;
+import com.android.server.wifi.WifiMetrics;
 import com.android.server.wifi.proto.WifiStatsLog;
 import com.android.server.wifi.proto.nano.WifiMetricsProto.GroupEvent;
 import com.android.server.wifi.proto.nano.WifiMetricsProto.P2pConnectionEvent;
@@ -56,6 +57,7 @@ public class WifiP2pMetricsTest extends WifiBaseTest {
     @Mock Context mContext;
     @Mock WifiManager mWifiManager;
     @Mock WifiInfo mWifiInfo;
+    @Mock WifiMetrics mWifiMetrics;
     WifiP2pMetrics mWifiP2pMetrics;
     private MockitoSession mSession;
 
@@ -67,6 +69,7 @@ public class WifiP2pMetricsTest extends WifiBaseTest {
         when(mWifiManager.getConnectionInfo()).thenReturn(mWifiInfo);
         when(mWifiInfo.getFrequency()).thenReturn(0);
         mWifiP2pMetrics = new WifiP2pMetrics(mClock, mContext);
+        mWifiP2pMetrics.setWifiMetrics(mWifiMetrics);
         mSession = ExtendedMockito.mockitoSession()
                 .strictness(Strictness.LENIENT)
                 .mockStatic(WifiStatsLog.class)
@@ -104,7 +107,8 @@ public class WifiP2pMetricsTest extends WifiBaseTest {
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__FAILURE_CODE__NONE,
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__GROUP_ROLE__GROUP_OWNER,
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__BAND__BAND_UNKNOWN,
-                0, 0, 2000, true, false, 1, "nc"));
+                0, 0, 2000, true, false, 1, "nc", false));
+
 
         // Start and end Connection event.
         config.groupOwnerBand = 5210;
@@ -124,7 +128,8 @@ public class WifiP2pMetricsTest extends WifiBaseTest {
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__FAILURE_CODE__NONE,
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__GROUP_ROLE__GROUP_OWNER,
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__BAND__BAND_FREQUENCY,
-                5210, 2412, 2014, false, true, 1, "nc"));
+                5210, 2412, 2014, false, true, 1, "nc", false));
+
 
         // End Connection event without starting one.
         // this would create a new connection event immediately.
@@ -380,7 +385,8 @@ public class WifiP2pMetricsTest extends WifiBaseTest {
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__FAILURE_CODE__TIMEOUT,
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__GROUP_ROLE__GROUP_CLIENT,
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__BAND__BAND_5G,
-                0, 0, 2000, true, false, 1, "nc"));
+                0, 0, 2000, true, false, 1, "nc", false));
+
 
         when(mClock.getElapsedSinceBootMillis()).thenReturn(29000L);
         mWifiP2pMetrics.startConnectionEvent(P2pConnectionEvent.CONNECTION_FAST, config,
@@ -395,7 +401,8 @@ public class WifiP2pMetricsTest extends WifiBaseTest {
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__FAILURE_CODE__TIMEOUT,
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__GROUP_ROLE__GROUP_CLIENT,
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__BAND__BAND_5G,
-                0, 0, 2000, true, false, 2, "nb"));
+                0, 0, 2000, true, false, 2, "nb", false));
+
 
         when(mClock.getElapsedSinceBootMillis()).thenReturn(60000L);
         mWifiP2pMetrics.startConnectionEvent(P2pConnectionEvent.CONNECTION_FAST, config,
@@ -410,6 +417,70 @@ public class WifiP2pMetricsTest extends WifiBaseTest {
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__FAILURE_CODE__NONE,
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__GROUP_ROLE__GROUP_CLIENT,
                 WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__BAND__BAND_5G,
-                0, 0, 2000, true, false, 1, "nc"));
+                0, 0, 2000, true, false, 1, "nc", false));
+    }
+
+    /**
+     * Test that setting isR2Connection works and is accurately recorded in P2pConnectionEvent
+     * and logged via WifiStatsLog.
+     */
+    @Test
+    public void testIsWifiDirectR2Connection() throws Exception {
+        WifiP2pConfig config = new WifiP2pConfig();
+        WifiP2pStats stats;
+        config.groupOwnerBand = WifiP2pConfig.GROUP_OWNER_BAND_5GHZ;
+        mWifiP2pMetrics.startConnectionEvent(P2pConnectionEvent.CONNECTION_FRESH, config,
+                GroupEvent.GROUP_OWNER, 2000, "nc");
+        mWifiP2pMetrics.setIsWifiDirectR2Connection(true);
+        when(mClock.getElapsedSinceBootMillis()).thenReturn(1000L);
+        mWifiP2pMetrics.endConnectionEvent(P2pConnectionEvent.CLF_NONE);
+
+        stats = mWifiP2pMetrics.consolidateProto();
+        assertEquals(1, stats.connectionEvent.length);
+        assertTrue(stats.connectionEvent[0].isWifiDirectR2Connection);
+        ExtendedMockito.verify(() -> WifiStatsLog.write(
+                WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED,
+                WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__TYPE__FRESH,
+                1000, 1000 / 200,
+                WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__FAILURE_CODE__NONE,
+                WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__GROUP_ROLE__GROUP_OWNER,
+                WifiStatsLog.WIFI_P2P_CONNECTION_REPORTED__BAND__BAND_5G,
+                0, 0, 2000, true, false, 1, "nc", true));
+    }
+
+    @Test
+    public void testPowerStatsForP2pOnOff() {
+        mWifiP2pMetrics.onP2pEnabled();
+        ExtendedMockito.verify(mWifiMetrics).sendMessage(WifiMetrics.P2P_ENABLE_EVENT);
+
+        mWifiP2pMetrics.onP2pDisabled();
+        ExtendedMockito.verify(mWifiMetrics).sendMessage(WifiMetrics.P2P_DISABLE_EVENT);
+    }
+
+    @Test
+    public void testPowerStatsForGroupOwner() {
+        WifiP2pGroup group = new WifiP2pGroup();
+        group.setNetworkId(WifiP2pGroup.NETWORK_ID_PERSISTENT);
+        group.setIsGroupOwner(true);
+
+        mWifiP2pMetrics.startGroupEvent(group);
+        ExtendedMockito.verify(mWifiMetrics).sendMessage(WifiMetrics.P2P_GO_CREATED_EVENT);
+
+        mWifiP2pMetrics.endGroupEvent();
+        ExtendedMockito.verify(mWifiMetrics).sendMessage(WifiMetrics.P2P_GO_REMOVED_EVENT);
+    }
+
+    @Test
+    public void testPowerStatsForGroupClient() {
+        WifiP2pGroup group = new WifiP2pGroup();
+        group.setNetworkId(WifiP2pGroup.NETWORK_ID_PERSISTENT);
+        group.setIsGroupOwner(false);
+
+        mWifiP2pMetrics.startGroupEvent(group);
+        ExtendedMockito.verify(mWifiMetrics).sendMessage(WifiMetrics.P2P_GC_CREATED_EVENT);
+
+        mWifiP2pMetrics.endGroupEvent();
+        ExtendedMockito.verify(mWifiMetrics).sendMessage(WifiMetrics.P2P_GC_REMOVED_EVENT);
     }
 }
+

@@ -15,14 +15,12 @@
  */
 package android.net.wifi;
 
-import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.os.Parcel;
 import android.os.Parcelable;
-
-import com.android.wifi.flags.Flags;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -67,9 +65,7 @@ public final class WifiAvailableChannel implements Parcelable {
      */
     public static final int OP_MODE_TDLS = 1 << 5;
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(flag = true, prefix = {"OP_MODE_"}, value = {
             OP_MODE_STA,
@@ -83,31 +79,29 @@ public final class WifiAvailableChannel implements Parcelable {
 
     /**
      * Filter channel based on regulatory constraints.
-     * @hide
      */
+    @Hide
     public static final int FILTER_REGULATORY = 0;
 
     /**
      * Filter channel based on interference from cellular radio.
-     * @hide
      */
+    @Hide
     public static final int FILTER_CELLULAR_COEXISTENCE = 1 << 0;
 
     /**
      * Filter channel based on current concurrency state.
-     * @hide
      */
+    @Hide
     public static final int FILTER_CONCURRENCY = 1 << 1;
 
     /**
      * Filter channel for the Wi-Fi Aware instant communication mode.
-     * @hide
      */
+    @Hide
     public static final int FILTER_NAN_INSTANT_MODE = 1 << 2;
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(flag = true, prefix = {"FILTER_"}, value = {
             FILTER_REGULATORY,
@@ -136,9 +130,7 @@ public final class WifiAvailableChannel implements Parcelable {
         this(freq, opModes, ScanResult.CHANNEL_WIDTH_20MHZ);
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public WifiAvailableChannel(int freq, @OpMode int opModes,
             @WifiAnnotations.ChannelWidth int channelWidth) {
         mFrequency = freq;
@@ -174,8 +166,8 @@ public final class WifiAvailableChannel implements Parcelable {
      * Usable filter implies filter channels by regulatory constraints and
      * other dynamic constraints like concurrency state and interference due
      * to other radios like cellular.
-     * @hide
      */
+    @Hide
     public static @Filter int getUsableFilter() {
         return FILTER_REGULATORY
                 | FILTER_CONCURRENCY
@@ -191,7 +183,6 @@ public final class WifiAvailableChannel implements Parcelable {
      * {@link ScanResult#CHANNEL_WIDTH_80MHZ}, {@link ScanResult#CHANNEL_WIDTH_160MHZ},
      * {@link ScanResult#CHANNEL_WIDTH_80MHZ_PLUS_MHZ} or {@link ScanResult#CHANNEL_WIDTH_320MHZ}.
      */
-    @FlaggedApi(Flags.FLAG_GET_CHANNEL_WIDTH_API)
     public @WifiAnnotations.ChannelWidth int getChannelWidth() {
         return mChannelWidth;
     }

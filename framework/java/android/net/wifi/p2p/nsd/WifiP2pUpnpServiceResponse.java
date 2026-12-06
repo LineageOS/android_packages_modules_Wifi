@@ -16,17 +16,19 @@
 
 package android.net.wifi.p2p.nsd;
 
+import android.annotation.Hide;
 import android.net.wifi.p2p.WifiP2pDevice;
+import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * A class for a response of upnp service discovery.
- *
- * @hide
  */
+@Hide
 public class WifiP2pUpnpServiceResponse extends WifiP2pServiceResponse {
+    private static final String TAG = "WifiP2pUpnpServiceResponse";
 
     /**
      * UPnP version. should be {@link WifiP2pUpnpServiceInfo#VERSION_1_0}
@@ -141,8 +143,8 @@ public class WifiP2pUpnpServiceResponse extends WifiP2pServiceResponse {
      * @param device source device.
      * @param data UPnP response data.
      * @return UPnP service response data.
-     * @hide
      */
+    @Hide
     static WifiP2pUpnpServiceResponse newInstance(int status,
             int transId, WifiP2pDevice device, byte[] data) {
         if (status != WifiP2pServiceResponse.Status.SUCCESS) {
@@ -152,7 +154,7 @@ public class WifiP2pUpnpServiceResponse extends WifiP2pServiceResponse {
         try {
             return new WifiP2pUpnpServiceResponse(status, transId, device, data);
         } catch (IllegalArgumentException e) {
-            e.printStackTrace();
+            Log.e(TAG, "Failed to create new instance", e);
         }
         return null;
     }

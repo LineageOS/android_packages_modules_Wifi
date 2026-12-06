@@ -16,6 +16,7 @@
 
 package android.net.wifi.util;
 
+import android.annotation.Hide;
 import android.content.ApexEnvironment;
 import android.content.pm.ApplicationInfo;
 import android.os.Build;
@@ -29,8 +30,8 @@ import java.io.File;
  * Provides access to environment variables.
  *
  * Note: @hide methods copied from android.os.Environment
- * @hide
  */
+@Hide
 public class Environment {
     /**
      * Wifi apex name.
@@ -129,5 +130,23 @@ public class Environment {
     public static boolean isSdkAtLeastC() {
         return Build.VERSION.CODENAME.equalsIgnoreCase("CINNAMONBUN")
                 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN;
+    }
+
+    /**
+     * Check if the device has a SDK >= 26Q4
+     * @return True if the SDK >= 26Q4
+     */
+    public static boolean isAtLeast26Q4() {
+        return Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.CINNAMON_BUN_1;
+    }
+
+    /**
+     * Check if the device has a SDK > 37.
+     * This is for 27Q2 version.
+     * Use {@link #isAtLeast26Q4()} if 26Q4 version check is needed.
+     * @return True if the SDK > 37
+     */
+    public static boolean isAtLeast27Q2() {
+        return Build.VERSION.SDK_INT > Build.VERSION_CODES.CINNAMON_BUN;
     }
 }

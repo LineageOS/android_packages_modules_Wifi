@@ -1607,4 +1607,115 @@ public class WifiConfigurationTest {
         WifiConfiguration copyConfig = new WifiConfiguration(config);
         assertFalse(copyConfig.isAutoJoinInAdvancedProtectionModeEnabled());
     }
+
+    /**
+     * Verifies that mIsManaged can be set and retrieved successfully.
+     */
+    @RequiresFlagsEnabled(Flags.FLAG_MANAGED_WIFI_FOR_MUM)
+    @Test
+    public void testIsManaged() {
+        WifiConfiguration config = new WifiConfiguration();
+        // Default should be false
+        assertFalse(config.isManaged());
+
+        // Test set to true
+        config.setManaged(true);
+        assertTrue(config.isManaged());
+
+        // Also test parcel
+        Parcel parcelW = Parcel.obtain();
+        config.writeToParcel(parcelW, 0);
+        byte[] bytes = parcelW.marshall();
+        parcelW.recycle();
+
+        Parcel parcelR = Parcel.obtain();
+        parcelR.unmarshall(bytes, 0, bytes.length);
+        parcelR.setDataPosition(0);
+        WifiConfiguration reconfig = WifiConfiguration.CREATOR.createFromParcel(parcelR);
+        assertTrue(reconfig.isManaged());
+
+        // Test copy constructor
+        WifiConfiguration copyConfig = new WifiConfiguration(config);
+        assertTrue(copyConfig.isManaged());
+    }
+
+    /**
+     * Verifies that mIsLockedDown can be set and retrieved successfully.
+     */
+    @RequiresFlagsEnabled(Flags.FLAG_MANAGED_WIFI_FOR_MUM)
+    @Test
+    public void testIsLockedDown() {
+        WifiConfiguration config = new WifiConfiguration();
+        // Default should be false
+        assertFalse(config.isLockedDown());
+
+        // Test set to true
+        config.setLockedDown(true);
+        assertTrue(config.isLockedDown());
+
+        // Also test parcel
+        Parcel parcelW = Parcel.obtain();
+        config.writeToParcel(parcelW, 0);
+        byte[] bytes = parcelW.marshall();
+        parcelW.recycle();
+
+        Parcel parcelR = Parcel.obtain();
+        parcelR.unmarshall(bytes, 0, bytes.length);
+        parcelR.setDataPosition(0);
+        WifiConfiguration reconfig = WifiConfiguration.CREATOR.createFromParcel(parcelR);
+        assertTrue(reconfig.isLockedDown());
+
+        // Test copy constructor
+        WifiConfiguration copyConfig = new WifiConfiguration(config);
+        assertTrue(copyConfig.isLockedDown());
+    }
+
+    /**
+     * Verifies that managedUid can be set and retrieved successfully.
+     */
+    @Test
+    public void testManagedUid() {
+        WifiConfiguration config = new WifiConfiguration();
+        // Default should be -1
+        assertEquals(-1, config.managedUid);
+
+        // Test direct modification
+        config.managedUid = 12345;
+        assertEquals(12345, config.managedUid);
+
+        // Also test parcel
+        Parcel parcelW = Parcel.obtain();
+        config.writeToParcel(parcelW, 0);
+        byte[] bytes = parcelW.marshall();
+        parcelW.recycle();
+
+        Parcel parcelR = Parcel.obtain();
+        parcelR.unmarshall(bytes, 0, bytes.length);
+        parcelR.setDataPosition(0);
+        WifiConfiguration reconfig = WifiConfiguration.CREATOR.createFromParcel(parcelR);
+        assertEquals(12345, reconfig.managedUid);
+
+        // Test copy constructor
+        WifiConfiguration copyConfig = new WifiConfiguration(config);
+        assertEquals(12345, copyConfig.managedUid);
+    }
+
+    /**
+     * Verifies that clearDppKeys clears all DPP keys and resets configurator status.
+     */
+    @Test
+    public void testClearDppKeys() {
+        WifiConfiguration config = new WifiConfiguration();
+        config.setDppConnectionKeys(new byte[]{1, 2, 3}, new byte[]{4, 5, 6}, new byte[]{7, 8, 9});
+        config.setDppConfigurator(new byte[]{10, 11, 12});
+        assertTrue(config.isDppConfigurator());
+
+        config.clearDppKeys();
+
+        assertEquals(0, config.getDppConnector().length);
+        assertEquals(0, config.getDppCSignKey().length);
+        assertEquals(0, config.getDppNetAccessKey().length);
+        assertEquals(0, config.getDppPrivateEcKey().length);
+        assertFalse(config.isDppConfigurator());
+    }
 }

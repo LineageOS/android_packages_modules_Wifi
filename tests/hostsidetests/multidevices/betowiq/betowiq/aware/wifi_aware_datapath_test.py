@@ -20,10 +20,10 @@ import sys
 import time
 import re
 
+from betowiq import base_test
 from betowiq.aware import aware_lib_utils as autils
 from betowiq.aware import constants
 from mobly import asserts
-from mobly import base_test
 from mobly import records
 from mobly import test_runner
 from mobly import utils
@@ -116,19 +116,19 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
     subscriber: android_device.AndroidDevice
 
     def setup_class(self):
-        # Register two Android devices.
-        self.ads = self.register_controller(android_device, min_number=2)
+        # Register two Android devices to self.ads
+        self.register_ads(min_number=2)
         self.publisher = self.ads[0]
         self.subscriber = self.ads[1]
 
         def setup_device(device: android_device.AndroidDevice):
             device.load_snippet(
-                'wifi_aware_snippet', PACKAGE_NAME
+                'wifi', PACKAGE_NAME
             )
             for permission in RUNTIME_PERMISSIONS:
                 device.adb.shell(['pm', 'grant', PACKAGE_NAME, permission])
             asserts.abort_all_if(
-                not device.wifi_aware_snippet.wifiAwareIsAvailable(),
+                not device.wifi.wifiAwareIsAvailable(),
                 f'{device} Wi-Fi Aware is not available.',
             )
 
@@ -143,10 +143,10 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
     def setup_test(self):
         for ad in self.ads:
             autils.control_wifi(ad, True)
-            aware_avail = ad.wifi_aware_snippet.wifiAwareIsAvailable()
+            aware_avail = ad.wifi.wifiAwareIsAvailable()
             if not aware_avail:
                 ad.log.info('Aware not available. Waiting ...')
-                state_handler = ad.wifi_aware_snippet.wifiAwareMonitorStateChange()
+                state_handler = ad.wifi.wifiAwareMonitorStateChange()
                 state_handler.waitAndGet(
                     constants.WifiAwareBroadcast.WIFI_AWARE_AVAILABLE)
 
@@ -165,27 +165,22 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
         )
 
     def _teardown_test_on_device(self, ad: android_device.AndroidDevice) -> None:
-        ad.wifi_aware_snippet.wifiAwareCloseAllWifiAwareSession()
-        ad.wifi_aware_snippet.connectivityReleaseAllSockets()
+        ad.wifi.wifiAwareCloseAllWifiAwareSession()
+        ad.wifi.connectivityReleaseAllSockets()
         if ad.is_adb_root:
           autils.reset_device_parameters(ad)
           autils.validate_forbidden_callbacks(ad)
           autils.reset_device_statistics(ad)
 
-    def on_fail(self, record: records.TestResult) -> None:
-        android_device.take_bug_reports(self.ads,
-                                        destination =
-                                        self.current_test_info.output_path)
-
     def _start_attach(self, ad: android_device.AndroidDevice) -> str:
         """Starts the attach process on the provided device."""
-        handler = ad.wifi_aware_snippet.wifiAwareAttach()
+        handler = ad.wifi.wifiAwareAttach()
         attach_event = handler.waitAndGet(
             event_name = constants.AttachCallBackMethodType.ATTACHED,
             timeout = _DEFAULT_TIMEOUT,
         )
         asserts.assert_true(
-            ad.wifi_aware_snippet.wifiAwareIsSessionAttached(handler.callback_id),
+            ad.wifi.wifiAwareIsSessionAttached(handler.callback_id),
             f'{ad} attach succeeded, but Wi-Fi Aware session is still null.'
         )
         ad.log.info('Attach Wi-Fi Aware session succeeded.')
@@ -213,7 +208,7 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
     ) -> callback_handler_v2.CallbackHandlerV2:
         """Requests and configures a Wi-Fi Aware network connection."""
         network_specifier_parcel = (
-            ad.wifi_aware_snippet.wifiAwareCreateNetworkSpecifier(
+            ad.wifi.wifiAwareCreateNetworkSpecifier(
                 discovery_session,
                 peer,
                 is_accept_any_peer,
@@ -226,7 +221,7 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
             network_specifier_parcel=network_specifier_parcel,
         ).to_dict()
         ad.log.debug('Requesting Wi-Fi Aware network: %s', network_request_dict)
-        return ad.wifi_aware_snippet.connectivityRequestNetwork(
+        return ad.wifi.connectivityRequestNetwork(
             net_work_request_id, network_request_dict, _REQUEST_NETWORK_TIMEOUT_MS
         )
 
@@ -261,7 +256,7 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
         p_config = autils.create_discovery_config(self.SERVICE_NAME,
                                                   p_type =ptype,
                                                   s_type = None)
-        p_disc_id = p_dut.wifi_aware_snippet.wifiAwarePublish(
+        p_disc_id = p_dut.wifi.wifiAwarePublish(
             p_id, p_config
                 )
         logging.info('Created the DUT publish session %s', p_disc_id)
@@ -281,7 +276,7 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
             if not pub_on_both_same:
                 p2_config[constants.SERVICE_NAME] = (
                         p2_config[constants.SERVICE_NAME] + "-XYZXYZ")
-            s_disc_id= s_dut.wifi_aware_snippet.wifiAwarePublish(
+            s_disc_id= s_dut.wifi.wifiAwarePublish(
                 s_id, p2_config)
             s_dut.log.info('Created the DUT publish session %s', s_disc_id)
             s_discovery = s_disc_id.waitAndGet(
@@ -298,7 +293,7 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
                                                   p_type = None,
                                                   s_type = stype
                                                   )
-        s_disc_id = s_dut.wifi_aware_snippet.wifiAwareSubscribe(
+        s_disc_id = s_dut.wifi.wifiAwareSubscribe(
             s_id, s_config
                 )
         s_dut.log.info('Created the DUT subscribe session.: %s', s_disc_id)
@@ -319,7 +314,7 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
         if get_peer_id:  # only need message to receive peer ID
             # Subscriber: send message to peer (
             # Publisher - so it knows our address)
-            s_dut.wifi_aware_snippet.wifiAwareSendMessage(
+            s_dut.wifi.wifiAwareSendMessage(
                 s_disc_id.callback_id,
                 peer_id_on_sub,
                 self.get_next_msg_id(),
@@ -402,7 +397,7 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
         receiver_callback_id: str,
     ):
         """Sends a message from one device to another and verifies receipt."""
-        is_write_socket = sender_ad.wifi_aware_snippet.connectivityWriteSocket(
+        is_write_socket = sender_ad.wifi.connectivityWriteSocket(
             send_callback_id, msg
         )
         asserts.assert_true(
@@ -412,7 +407,7 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
         sender_ad.log.info('Wrote data to the socket.')
         self.publisher.log.info('Server socket accepted the connection.')
         # Verify received message
-        received_message = receiver_ad.wifi_aware_snippet.connectivityReadSocket(
+        received_message = receiver_ad.wifi.connectivityReadSocket(
             receiver_callback_id, len(msg)
         )
         logging.info(
@@ -436,7 +431,7 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
         """Handles socket-based communication between publisher and subscriber."""
         # Init socket
         # Create a ServerSocket and makes it listen for client connections.
-        self.subscriber.wifi_aware_snippet.connectivityCreateSocketOverWiFiAware(
+        self.subscriber.wifi.connectivityCreateSocketOverWiFiAware(
             network_id, pub_local_port
         )
         self._wait_accept_success(pub_accept_handler)
@@ -456,10 +451,10 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
             send_callback_id=network_id,
             receiver_callback_id=network_id
         )
-        self.publisher.wifi_aware_snippet.connectivityCloseWrite(network_id)
-        self.subscriber.wifi_aware_snippet.connectivityCloseWrite(network_id)
-        self.publisher.wifi_aware_snippet.connectivityCloseRead(network_id)
-        self.subscriber.wifi_aware_snippet.connectivityCloseRead(network_id)
+        self.publisher.wifi.connectivityCloseWrite(network_id)
+        self.subscriber.wifi.connectivityCloseWrite(network_id)
+        self.publisher.wifi.connectivityCloseRead(network_id)
+        self.subscriber.wifi.connectivityCloseRead(network_id)
         logging.info('Communicated through socket connection of'+
             'Wi-Fi Aware network successfully.')
 
@@ -570,7 +565,7 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
 
         # Publisher: request network
         pub_accept_handler = (
-            p_dut.wifi_aware_snippet.connectivityServerSocketAccept())
+            p_dut.wifi.connectivityServerSocketAccept())
         network_id = pub_accept_handler.callback_id
         pub_local_port = pub_accept_handler.ret_value
         self.publish_session = p_disc_id.callback_id
@@ -742,8 +737,8 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
                 )
 
             # terminate sessions and wait for ON_LOST callbacks
-            p_dut.wifi_aware_snippet.wifiAwareDetach(p_id)
-            s_dut.wifi_aware_snippet.wifiAwareDetach(s_id)
+            p_dut.wifi.wifiAwareDetach(p_id)
+            s_dut.wifi.wifiAwareDetach(s_id)
             time.sleep(10)
             p_network_callback_lost = p_req_key.waitAndGet(
                 event_name=constants.NetworkCbEventName.NETWORK_CB_LOST,
@@ -753,8 +748,8 @@ class WifiAwareDatapathTest(base_test.BaseTestClass):
                 event_name=constants.NetworkCbEventName.NETWORK_CB_LOST,
                 timeout=_DEFAULT_TIMEOUT,
             )
-        p_dut.wifi_aware_snippet.connectivityUnregisterNetwork(network_id)
-        s_dut.wifi_aware_snippet.connectivityUnregisterNetwork(network_id)
+        p_dut.wifi.connectivityUnregisterNetwork(network_id)
+        s_dut.wifi.connectivityUnregisterNetwork(network_id)
 
     #######################################
     # Positive In-Band (IB) tests key:

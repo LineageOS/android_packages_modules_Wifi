@@ -24,6 +24,7 @@ import android.net.wifi.MscsParams;
 import android.net.wifi.QosPolicyParams;
 import android.net.wifi.SecurityParams;
 import android.net.wifi.WifiConfiguration;
+import android.net.wifi.WifiSignalPollResults;
 import android.net.wifi.usd.PublishConfig;
 import android.net.wifi.usd.SubscribeConfig;
 
@@ -58,6 +59,13 @@ interface ISupplicantStaIfaceHal {
      * @return true on success, false otherwise.
      */
     boolean setupIface(@NonNull String ifaceName);
+
+    /**
+     * Check if a STA interface is setup.
+     * @param ifaceName Name of the interface.
+     * @return true if setup, false otherwise.
+     */
+    boolean isIfaceSetup(@NonNull String ifaceName);
 
     /**
      * Teardown a STA interface for the specified iface name.
@@ -876,6 +884,16 @@ interface ISupplicantStaIfaceHal {
      */
     default boolean isRsnOverridingSupported(@NonNull String ifaceName) {
         return false;
+    }
+
+    /**
+     * Get the PMKID for the BSSID.
+     *
+     * @param bssid the BSSID to be queried.
+     * @return the PMKID associated with the BSSID; otherwise, null.
+     */
+    default byte[] getPmkid(@NonNull MacAddress bssid) {
+        return null;
     }
 
     /**

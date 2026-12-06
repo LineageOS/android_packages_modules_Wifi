@@ -25,6 +25,23 @@ import java.util.List;
  */
 public class WifiChipStats {
 
+    /**
+     * Represents the support status of getting chip statistics.
+     */
+    public enum SupportStatus {
+        /** Wi-Fi is in disabled state or not powered on. */
+        UNKNOWN,
+        /** Chip supports getting statistics. */
+        SUPPORTED,
+        /** Chip does not support getting statistics. */
+        NOT_SUPPORTED,
+    }
+
+    public static final int STATS_SOURCE_LEGACY = 0;
+    public static final int STATS_SOURCE_NEW_POWER_STATS = 1;
+
+    public final int statsSource;
+
     public final int numWifiCore;
     public final CoreRadioStats[] coreStats;
     public final TxRateStats[] txRateStats;
@@ -32,11 +49,13 @@ public class WifiChipStats {
     public final ChipPowerState chipPowerState;
 
     private WifiChipStats(
+            int statsSource,
             int numWifiCore,
             CoreRadioStats[] coreStats,
             TxRateStats[] txRateStats, RxRateStats[] rxRateStats,
             ChipPowerState chipPowerState
     ) {
+        this.statsSource = statsSource;
         this.numWifiCore = numWifiCore;
         this.coreStats = coreStats;
         this.txRateStats = txRateStats;
@@ -55,23 +74,156 @@ public class WifiChipStats {
      * @return A new {@code WifiChipStats} instance populated with the parsed data.
      */
     public static WifiChipStats makeWifiChipStats(
+            int statsSource,
             int numWifiCore,
             CoreRadioStats[] coreStats,
             TxRateStats[] txRateStats, RxRateStats[] rxRateStats,
             ChipPowerState chipPowerState
     ) {
-        return new WifiChipStats(numWifiCore, coreStats, txRateStats, rxRateStats, chipPowerState);
+        return new WifiChipStats(statsSource, numWifiCore, coreStats, txRateStats,
+                rxRateStats, chipPowerState);
     }
 
     @Override
     public String toString() {
         return "WifiChipStats{"
-                + "numWifiCore=" + numWifiCore
+                + "statsSource=" + statsSource
+                + ", numWifiCore=" + numWifiCore
                 + ", coreStats=" + Arrays.toString(coreStats)
                 + ", txRateStats=" + Arrays.toString(txRateStats)
                 + ", rxRateStats=" + Arrays.toString(rxRateStats)
                 + ", chipPowerState=" + chipPowerState
                 + '}';
+    }
+
+    /**
+     * Formats the chip statistics into a clean and user-friendly string.
+     */
+    public String toVerboseString() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Wi-Fi Power Stats:\n");
+        sb.append("  Number of Wi-Fi Cores: ").append(numWifiCore).append("\n");
+
+        if (coreStats != null && coreStats.length > 0) {
+            sb.append("  Core Radio Usage Statistics:\n");
+            for (CoreRadioStats core : coreStats) {
+                if (core == null) continue;
+                sb.append("    Core [").append(core.coreIndex).append("]:\n");
+                sb.append("      Radio On Time: ").append(core.radioOnTimeMs).append(" ms\n");
+                sb.append("      TX Time:       ").append(core.txTimeMs).append(" ms\n");
+                sb.append("      RX Time:       ").append(core.rxTimeMs).append(" ms\n");
+                sb.append("      RX Idle/Listening Levels: ")
+                        .append(core.rxListeningLevelsNum).append("\n");
+                sb.append("      RX Idle/Listening Durations: ");
+                if (core.rxListeningTimeMsPerLevels != null) {
+                    sb.append(Arrays.toString(core.rxListeningTimeMsPerLevels)).append(" ms\n");
+                } else {
+                    sb.append("[] ms\n");
+                }
+            }
+        }
+
+        if (txRateStats != null && txRateStats.length > 0) {
+            sb.append("  TX Rate Statistics:\n");
+            for (TxRateStats coreTx : txRateStats) {
+                if (coreTx == null) continue;
+                sb.append("    Core [").append(coreTx.coreIndex).append("]:\n");
+                if (coreTx.rates == null || coreTx.rates.isEmpty()) {
+                    sb.append("      No TX rates reported.\n");
+                } else {
+                    for (RateInfo rate : coreTx.rates) {
+                        sb.append("      - ")
+                                .append(describeRateInfo(rate, statsSource)).append("\n");
+                    }
+                }
+            }
+        }
+
+        if (rxRateStats != null && rxRateStats.length > 0) {
+            sb.append("  RX Rate Statistics:\n");
+            for (RxRateStats coreRx : rxRateStats) {
+                if (coreRx == null) continue;
+                sb.append("    Core [").append(coreRx.coreIndex).append("]:\n");
+                if (coreRx.rates == null || coreRx.rates.isEmpty()) {
+                    sb.append("      No RX rates reported.\n");
+                } else {
+                    for (RateInfo rate : coreRx.rates) {
+                        sb.append("      - ")
+                                .append(describeRateInfo(rate, statsSource)).append("\n");
+                    }
+                }
+            }
+        }
+
+        if (chipPowerState != null) {
+            sb.append("  Overall Chip Power State:\n");
+            sb.append("    Total Power-on Time: ")
+                    .append(chipPowerState.wlanPwrOnTimeMs).append(" ms\n");
+            sb.append("    Sleep Levels Count:  ")
+                    .append(chipPowerState.sleepLevelsNum).append("\n");
+            sb.append("    Sleep Level Durations: ");
+            if (chipPowerState.sleepTimeMsPerLevels != null) {
+                sb.append(Arrays.toString(chipPowerState.sleepTimeMsPerLevels)).append(" ms\n");
+            } else {
+                sb.append("[] ms\n");
+            }
+        }
+
+        return sb.toString().trim();
+    }
+
+    private static String describeRateInfo(RateInfo rate, int statsSource) {
+        if (rate == null) return "null";
+        String bandStr = switch (rate.band) {
+            case 0 -> "2.4 GHz";
+            case 1 -> "5 GHz";
+            case 2 -> "6 GHz";
+            default -> "Unknown (" + rate.band + ")";
+        };
+        String bwStr = switch (rate.bw) {
+            case 0 -> "20 MHz";
+            case 1 -> "40 MHz";
+            case 2 -> "80 MHz";
+            case 3 -> "160 MHz";
+            case 4 -> "320 MHz";
+            default -> "Unknown (" + rate.bw + ")";
+        };
+        String nssStr = "NSS" + (rate.nss + 1);
+        String rateDesc;
+        if (statsSource == STATS_SOURCE_NEW_POWER_STATS) {
+            int preamble = rate.getPreamble();
+            int rateIdx = rate.getRateIdx();
+            if (preamble == 0) {
+                String legacyStr;
+                if (rateIdx >= 0 && rateIdx <= 3) {
+                    String[] cckRates = {"1", "2", "5.5", "11"};
+                    legacyStr = "CCK " + cckRates[rateIdx] + " Mbps";
+                } else if (rateIdx >= 4 && rateIdx <= 11) {
+                    int[] ofdmRates = {6, 9, 12, 18, 24, 36, 48, 54};
+                    legacyStr = "OFDM " + ofdmRates[rateIdx - 4] + " Mbps";
+                } else if (rateIdx >= 12 && rateIdx <= 25) {
+                    legacyStr = "MCS" + (rateIdx - 12);
+                } else {
+                    legacyStr = "index " + rateIdx;
+                }
+                rateDesc = "Rate " + legacyStr;
+            } else if (preamble == 1) {
+                String cckRate = (rateIdx % 2 == 0)
+                        ? String.valueOf(rateIdx / 2)
+                        : String.valueOf(rateIdx / 2.0);
+                rateDesc = "Rate CCK " + cckRate + " Mbps";
+            } else if (preamble == 2) {
+                rateDesc = "Rate OFDM " + rateIdx + " Mbps";
+            } else if (preamble == 3) {
+                rateDesc = "Rate MCS" + rateIdx;
+            } else {
+                rateDesc = "Rate preamble(" + preamble + ") index " + rateIdx;
+            }
+        } else {
+            rateDesc = "Rate index " + rate.rateIndex;
+        }
+        return rateDesc
+                + " [" + bandStr + ", " + bwStr + ", " + nssStr + "]: count " + rate.count;
     }
 
     /**
@@ -117,7 +269,13 @@ public class WifiChipStats {
      * This class defines the detailed information for a single transmit or receive data rate.
      */
     public static class RateInfo {
-        public final int rateIndex; // Index representing a specific data rate (CCK/OFDM, MCS rates)
+        /**
+         * Packed rate index representing both preamble and rate code/MCS index.
+         * Bits [31:16] Preamble information. 0: Legacy, 1: CCK, 2: OFDM, 3: HT/VHT/HE/EHT.
+         * Bits [15:0] When preamble != 0: OFDM/CCK rate code as per IEEE std (CCK in 0.5 Mbps,
+         * OFDM in Mbps); HT/VHT/HE/EHT: MCS index. When preamble == 0: legacy index (0..25).
+         */
+        public final int rateIndex;
         public final int band;      // Operating band (0: 2.4 GHz, 1: 5 GHz, 2: 6 GHz)
         public final int bw;        // Bandwidth (0: 20 MHz, 1: 40 MHz, 2: 80 MHz, etc.)
         public final int nss;       // Number of spatial streams (0: NSS1, 1: NSS2, etc.)
@@ -135,9 +293,27 @@ public class WifiChipStats {
             this.count = count;
         }
 
+        /**
+         * Returns the preamble type (upper 16 bits of {@link #rateIndex}).
+         * 0: Legacy, 1: CCK, 2: OFDM, 3: HT/VHT/HE/EHT.
+         */
+        public int getPreamble() {
+            return (rateIndex >>> 16) & 0xFFFF;
+        }
+
+        /**
+         * Returns the rate code or MCS index (lower 16 bits of {@link #rateIndex}).
+         * When preamble != 0: OFDM/CCK rate code as per IEEE std (CCK in 0.5 Mbps,
+         * OFDM in Mbps) or HT/VHT/HE/EHT MCS index. When preamble == 0: legacy index (0..25).
+         */
+        public int getRateIdx() {
+            return rateIndex & 0xFFFF;
+        }
+
         @Override
         public String toString() {
-            return "RateInfo{idx=" + rateIndex
+            return "RateInfo{idx=" + getRateIdx()
+                    + ", preamble=" + getPreamble()
                     + ", band=" + band
                     + ", bw=" + bw
                     + ", nss=" + nss

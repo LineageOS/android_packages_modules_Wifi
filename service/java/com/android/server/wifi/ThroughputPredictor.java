@@ -136,7 +136,7 @@ public class ThroughputPredictor {
      * with the lowest channel utilization
      * @return predicted maximum Tx throughput in Mbps
      */
-    public int predicMaxTxThroughputForMloLink(
+    public int predictMaxTxThroughputForMloLink(
             @NonNull WifiNative.ConnectionCapabilities capabilities,
             @NonNull WifiNative.ConnectionMloLink linkInfo) {
         if (linkInfo.getChannelBandwidth() == -1) {
@@ -163,7 +163,7 @@ public class ThroughputPredictor {
      * with the lowest channel utilization
      * @return predicted maximum Rx throughput in Mbps
      */
-    public int predicMaxRxThroughputForMloLink(
+    public int predictMaxRxThroughputForMloLink(
             @NonNull WifiNative.ConnectionCapabilities capabilities,
             @NonNull WifiNative.ConnectionMloLink linkInfo) {
         if (linkInfo.getChannelBandwidth() == -1) {
@@ -253,7 +253,9 @@ public class ThroughputPredictor {
                 }
                 //FALL THROUGH
             case ScanResult.WIFI_STANDARD_11AC:
-                if (deviceCapabilities.isWifiStandardSupported(ScanResult.WIFI_STANDARD_11AC)) {
+                //Don't consider 2.4 GHZ for 11ac as IEEE spec doesn't support the same.
+                if (deviceCapabilities.isWifiStandardSupported(ScanResult.WIFI_STANDARD_11AC)
+                    && (!ScanResult.is24GHz(frequency))) {
                     wifiStandard = ScanResult.WIFI_STANDARD_11AC;
                     break;
                 }

@@ -26,10 +26,9 @@ import static android.annotation.RestrictedForEnvironment.ENVIRONMENT_SDK_RUNTIM
 import static android.net.wifi.ScanResult.WIFI_BAND_24_GHZ;
 import static android.net.wifi.ScanResult.WIFI_BAND_5_GHZ;
 
-import static com.android.wifi.flags.Flags.FLAG_SEND_SERVICE_SPECIFIC_INFO_IN_BOOTSTRAPPING_REQUEST;
-
 import android.annotation.CallbackExecutor;
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -47,7 +46,9 @@ import android.net.NetworkRequest;
 import android.net.NetworkSpecifier;
 import android.net.wifi.IBooleanListener;
 import android.net.wifi.IIntegerListener;
+import android.annotation.CallbackExecutor;
 import android.net.wifi.IListListener;
+import android.net.wifi.IMapListener;
 import android.net.wifi.OuiKeyedData;
 import android.net.wifi.WifiManager;
 import android.net.wifi.rtt.RangingResult;
@@ -185,7 +186,7 @@ public class WifiAwareManager {
     public static final String EXTRA_AWARE_RESOURCES =
             "android.net.wifi.aware.extra.AWARE_RESOURCES";
 
-    /** @hide */
+    @Hide
     @IntDef({
             WIFI_AWARE_DATA_PATH_ROLE_INITIATOR, WIFI_AWARE_DATA_PATH_ROLE_RESPONDER})
     @Retention(RetentionPolicy.SOURCE)
@@ -210,7 +211,7 @@ public class WifiAwareManager {
      */
     public static final int WIFI_AWARE_DATA_PATH_ROLE_RESPONDER = 1;
 
-    /** @hide */
+    @Hide
     @IntDef({
             WIFI_AWARE_DISCOVERY_LOST_REASON_UNKNOWN,
             WIFI_AWARE_DISCOVERY_LOST_REASON_PEER_NOT_VISIBLE})
@@ -231,7 +232,7 @@ public class WifiAwareManager {
      */
     public static final int WIFI_AWARE_DISCOVERY_LOST_REASON_PEER_NOT_VISIBLE = 1;
 
-    /** @hide */
+    @Hide
     @IntDef({
             WIFI_AWARE_SUSPEND_REDUNDANT_REQUEST,
             WIFI_AWARE_SUSPEND_INVALID_SESSION,
@@ -243,7 +244,6 @@ public class WifiAwareManager {
     /**
      * Reason code provided in {@link DiscoverySessionCallback#onSessionSuspendFailed(int)} when the
      * session is already suspended.
-     * @hide
      */
     @SystemApi
     public static final int WIFI_AWARE_SUSPEND_REDUNDANT_REQUEST = 0;
@@ -251,7 +251,6 @@ public class WifiAwareManager {
     /**
      * Reason code provided in {@link DiscoverySessionCallback#onSessionSuspendFailed(int)} when the
      * specified session does not support suspension.
-      @hide
      */
     @SystemApi
     public static final int WIFI_AWARE_SUSPEND_INVALID_SESSION = 1;
@@ -259,7 +258,6 @@ public class WifiAwareManager {
     /**
      * Reason code provided in {@link DiscoverySessionCallback#onSessionSuspendFailed(int)} when the
      * session could not be suspended due to more than one app using it.
-      @hide
      */
     @SystemApi
     public static final int WIFI_AWARE_SUSPEND_CANNOT_SUSPEND = 2;
@@ -267,12 +265,11 @@ public class WifiAwareManager {
     /**
      * Reason code provided in {@link DiscoverySessionCallback#onSessionSuspendFailed(int)} when an
      * error is encountered with the request.
-      @hide
      */
     @SystemApi
     public static final int WIFI_AWARE_SUSPEND_INTERNAL_ERROR = 3;
 
-    /** @hide */
+    @Hide
     @IntDef({
             WIFI_AWARE_RESUME_REDUNDANT_REQUEST,
             WIFI_AWARE_RESUME_INVALID_SESSION,
@@ -283,7 +280,6 @@ public class WifiAwareManager {
     /**
      * Reason code provided in {@link DiscoverySessionCallback#onSessionResumeFailed(int)} when the
      * session is not suspended.
-     * @hide
      */
     @SystemApi
     public static final int WIFI_AWARE_RESUME_REDUNDANT_REQUEST = 0;
@@ -291,7 +287,6 @@ public class WifiAwareManager {
     /**
      * Reason code provided in {@link DiscoverySessionCallback#onSessionResumeFailed(int)} when the
      * specified session does not support suspension.
-      @hide
      */
     @SystemApi
     public static final int WIFI_AWARE_RESUME_INVALID_SESSION = 1;
@@ -299,12 +294,11 @@ public class WifiAwareManager {
     /**
      * Reason code provided in {@link DiscoverySessionCallback#onSessionResumeFailed(int)} when an
      * error is encountered with the request.
-      @hide
      */
     @SystemApi
     public static final int WIFI_AWARE_RESUME_INTERNAL_ERROR = 2;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(
             prefix = {"WIFI_BAND_"},
@@ -316,7 +310,7 @@ public class WifiAwareManager {
 
     private final Object mLock = new Object(); // lock access to the following vars
 
-    /** @hide */
+    @Hide
     public WifiAwareManager(@NonNull Context context, @NonNull IWifiAwareManager service) {
         mContext = context;
         mService = service;
@@ -382,7 +376,6 @@ public class WifiAwareManager {
      *
      * @see Characteristics#isInstantCommunicationModeSupported()
      * @param enable true for enable, false otherwise.
-     * @hide
      */
     @SystemApi
     @RequiresApi(Build.VERSION_CODES.S)
@@ -545,7 +538,6 @@ public class WifiAwareManager {
      * @param attachCallback A callback for attach events, extended from {@link AttachCallback}.
      * @param identityChangedListener A callback for changed identity or cluster ID, extended from
      * {@link IdentityChangedListener}.
-     * @hide
      */
     @RequiresPermission(allOf = {
             ACCESS_WIFI_STATE,
@@ -567,7 +559,7 @@ public class WifiAwareManager {
         attach(null, configRequest, attachCallback, identityChangedListener, false, executor);
     }
 
-    /** @hide */
+    @Hide
     public void attach(Handler handler, ConfigRequest configRequest,
             AttachCallback attachCallback,
             IdentityChangedListener identityChangedListener, boolean forOffloading,
@@ -613,7 +605,7 @@ public class WifiAwareManager {
                 : mContext.getAttributionSource();
     }
 
-    /** @hide */
+    @Hide
     public void disconnect(int clientId, Binder binder) {
         if (VDBG) Log.v(TAG, "disconnect()");
 
@@ -624,7 +616,7 @@ public class WifiAwareManager {
         }
     }
 
-    /** @hide */
+    @Hide
     public void setMasterPreference(int clientId, Binder binder, int mp) {
         if (VDBG) Log.v(TAG, "setMasterPreference()");
 
@@ -635,9 +627,7 @@ public class WifiAwareManager {
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public void getMasterPreference(int clientId, Binder binder, @NonNull Executor executor,
             @NonNull Consumer<Integer> resultsCallback) {
         Objects.requireNonNull(executor, "executor cannot be null");
@@ -655,7 +645,7 @@ public class WifiAwareManager {
         }
     }
 
-    /** @hide */
+    @Hide
     public void publish(int clientId, Looper looper, PublishConfig publishConfig,
             DiscoverySessionCallback callback) {
         if (VDBG) Log.v(TAG, "publish(): clientId=" + clientId + ", config=" + publishConfig);
@@ -679,7 +669,7 @@ public class WifiAwareManager {
         }
     }
 
-    /** @hide */
+    @Hide
     public void updatePublish(int clientId, int sessionId, PublishConfig publishConfig) {
         if (VDBG) {
             Log.v(TAG, "updatePublish(): clientId=" + clientId + ",sessionId=" + sessionId
@@ -693,7 +683,7 @@ public class WifiAwareManager {
         }
     }
 
-    /** @hide */
+    @Hide
     public void subscribe(int clientId, Looper looper, SubscribeConfig subscribeConfig,
             DiscoverySessionCallback callback) {
         if (VDBG) {
@@ -722,7 +712,7 @@ public class WifiAwareManager {
         }
     }
 
-    /** @hide */
+    @Hide
     public void updateSubscribe(int clientId, int sessionId, SubscribeConfig subscribeConfig) {
         if (VDBG) {
             Log.v(TAG, "updateSubscribe(): clientId=" + clientId + ",sessionId=" + sessionId
@@ -736,7 +726,7 @@ public class WifiAwareManager {
         }
     }
 
-    /** @hide */
+    @Hide
     public void terminateSession(int clientId, int sessionId) {
         if (VDBG) {
             Log.d(TAG,
@@ -750,7 +740,7 @@ public class WifiAwareManager {
         }
     }
 
-    /** @hide */
+    @Hide
     public void sendMessage(int clientId, int sessionId, PeerHandle peerHandle, byte[] message,
             int messageId, int retryCount) {
         if (peerHandle == null) {
@@ -772,9 +762,7 @@ public class WifiAwareManager {
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public void initiateNanPairingSetupRequest(int clientId, int sessionId, PeerHandle peerHandle,
             String password, String pairingDeviceAlias, int cipherSuite) {
         if (peerHandle == null) {
@@ -793,9 +781,33 @@ public class WifiAwareManager {
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
+    public void initiateNanPairingSetupRequestInternal(
+            int clientId,
+            int sessionId,
+            PeerHandle peerHandle,
+            String password,
+            String pairingDeviceAlias,
+            int cipherSuite) {
+        if (peerHandle == null) {
+            throw new IllegalArgumentException(
+                    "initiateNanPairingSetupRequestInternal: "
+                + "invalid peerHandle - must be non-null");
+        }
+        if (VDBG) {
+            Log.v(TAG, "initiateNanPairingSetupRequestInternal(): clientId=" + clientId
+                    + ", sessionId=" + sessionId + ", peerHandle=" + peerHandle.peerId);
+        }
+        try {
+            mService.initiateNanPairingSetupRequestInternal(
+                    clientId, sessionId, peerHandle.peerId, password, pairingDeviceAlias,
+                    cipherSuite);
+        } catch (RemoteException e) {
+            throw e.rethrowFromSystemServer();
+        }
+    }
+
+    @Hide
     public void responseNanPairingSetupRequest(int clientId, int sessionId, PeerHandle peerHandle,
             int requestId, String password, String pairingDeviceAlias, boolean accept,
             int cipherSuite) {
@@ -815,9 +827,7 @@ public class WifiAwareManager {
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public void initiateBootStrappingSetupRequest(int clientId, int sessionId,
             PeerHandle peerHandle, int method, @Nullable byte[] ssi) {
         if (peerHandle == null) {
@@ -836,7 +846,7 @@ public class WifiAwareManager {
         }
     }
 
-    /** @hide */
+    @Hide
     @RequiresPermission(android.Manifest.permission.NETWORK_STACK)
     public void requestMacAddresses(int uid, int[] peerIds,
             IWifiAwareMacAddressProvider callback) {
@@ -847,7 +857,7 @@ public class WifiAwareManager {
         }
     }
 
-    /** @hide */
+    @Hide
     public NetworkSpecifier createNetworkSpecifier(int clientId, int role, int sessionId,
             @NonNull PeerHandle peerHandle, @Nullable byte[] pmk, @Nullable String passphrase) {
         if (VDBG) {
@@ -890,7 +900,7 @@ public class WifiAwareManager {
                 -1); // no transport info for deprecated IB APIs
     }
 
-    /** @hide */
+    @Hide
     public NetworkSpecifier createNetworkSpecifier(int clientId, @DataPathRole int role,
             @NonNull byte[] peer, @Nullable byte[] pmk, @Nullable String passphrase) {
         if (VDBG) {
@@ -1321,7 +1331,6 @@ public class WifiAwareManager {
 
     /**
      * Set Wi-Fi Aware protocol parameters.
-     * @hide
      * @param params An object contain specified parameters. Use {@code null} to remove previously
      *               set configuration and restore default behavior.
      */
@@ -1437,8 +1446,77 @@ public class WifiAwareManager {
     }
 
     /**
-     * @hide
+     * Get all paired devices alias configured for all apps.
+     * This is for Settings app use to display paired devices to the user.
+     * <p>
+     * Note: This method is not {@link android.annotation.UserHandleAware} and always returns the
+     * pairing configuration corresponding to the currently active user, regardless of the user
+     * associated with the calling context.
+     *
+     * @param executor The executor on which callback will be invoked.
+     * @param resultsCallback An asynchronous callback that will return a map of package names to
+     *                        the list of their paired devices' alias.
      */
+    @SystemApi
+    @FlaggedApi(Flags.FLAG_AWARE_AUTO_PAIRING)
+    @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS)
+    public void getPairedDevicesPrivileged(@NonNull @CallbackExecutor Executor executor,
+            @NonNull Consumer<Map<String, List<String>>> resultsCallback) {
+        Objects.requireNonNull(executor, "executor cannot be null");
+        Objects.requireNonNull(resultsCallback, "resultsCallback cannot be null");
+        try {
+            mService.getPairedDevicesPrivileged(
+                    new IMapListener.Stub() {
+                        @Override
+                        public void onResult(Map value) {
+                            Binder.clearCallingIdentity();
+                            executor.execute(() -> resultsCallback.accept(
+                                    (Map<String, List<String>>) value));
+                        }
+                    });
+        } catch (RemoteException e) {
+            throw e.rethrowFromSystemServer();
+        }
+    }
+
+    /**
+     * Remove the target paired device for a specific package. This is for Settings app use to
+     * remove paired devices for a specific package on behalf of the user.
+     * <p>
+     * Note: This method is not {@link android.annotation.UserHandleAware} and always operates on
+     * the pairing configuration corresponding to the currently active user, regardless of the user
+     * associated with the calling context.
+     *
+     * @param packageName The package name of the application.
+     * @param alias The alias set by the application or null to remove all paired devices. If the
+     *     alias is non-null but not found, the call will be no-op.
+     * @param executor The executor on which callback will be invoked.
+     * @param callback An asynchronous callback that will return the number of paired devices
+     *                 removed. Returns 0 if no matching package or alias exists.
+     */
+    @SystemApi
+    @FlaggedApi(Flags.FLAG_AWARE_AUTO_PAIRING)
+    @RequiresPermission(android.Manifest.permission.NETWORK_SETTINGS)
+    public void removePairedDevicePrivileged(@NonNull String packageName, @Nullable String alias,
+            @NonNull @CallbackExecutor Executor executor,
+            @NonNull Consumer<Integer> callback) {
+        Objects.requireNonNull(packageName, "packageName cannot be null");
+        Objects.requireNonNull(executor, "executor cannot be null");
+        Objects.requireNonNull(callback, "callback cannot be null");
+        try {
+            mService.removePairedDevicePrivileged(packageName, alias, new IIntegerListener.Stub() {
+                @Override
+                public void onResult(int value) {
+                    Binder.clearCallingIdentity();
+                    executor.execute(() -> callback.accept(value));
+                }
+            });
+        } catch (RemoteException e) {
+            throw e.rethrowFromSystemServer();
+        }
+    }
+
+    @Hide
     public void suspend(int clientId, int sessionId) {
         try {
             mService.suspend(clientId, sessionId);
@@ -1447,9 +1525,7 @@ public class WifiAwareManager {
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public void resume(int clientId, int sessionId) {
         try {
             mService.resume(clientId, sessionId);
@@ -1458,9 +1534,7 @@ public class WifiAwareManager {
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public void requestDataPath(int clientId, int sessionId, PeerHandle peerHandle,
             AwareDataPathRequest request) {
         try {
@@ -1470,9 +1544,7 @@ public class WifiAwareManager {
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public void respondToDataPath(int clientId, int sessionId, PeerHandle peerHandle,
             AwareDataPathRequest request, boolean accept) {
         try {
@@ -1482,9 +1554,7 @@ public class WifiAwareManager {
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public void releaseDataPath(int clientId, int sessionId, PeerHandle peerHandle) {
         try {
             mService.releaseDataPath(clientId, sessionId, peerHandle.peerId);
@@ -1493,6 +1563,7 @@ public class WifiAwareManager {
         }
 
     }
+
     /**
      * Attach to the Wi-Fi Aware service as an offload session. All discovery sessions and
      * connections will be handled via out-of-band connections.
@@ -1503,7 +1574,6 @@ public class WifiAwareManager {
      *                       object.
      * @param attachCallback A callback for attach events, extended from
      *                       {@link AttachCallback}.
-     * @hide
      * @see #attach(AttachCallback, Handler)
      */
     @SystemApi
@@ -1524,7 +1594,6 @@ public class WifiAwareManager {
      *                  at http://files.dns-sd.org/draft-cheshire-dnsext-dns-sd.txt.
      * @return The TLV buffer containing the TXT record.
      */
-    @FlaggedApi(FLAG_SEND_SERVICE_SPECIFIC_INFO_IN_BOOTSTRAPPING_REQUEST)
     public @NonNull static byte[] createTxtRecordTlvBuffer(@NonNull Map<String, String> txtRecord) {
         Objects.requireNonNull(txtRecord, "txtRecord cannot be null");
         TlvBufferUtils.TlvConstructor txt = new TlvBufferUtils.TlvConstructor(0, 1);
@@ -1550,7 +1619,6 @@ public class WifiAwareManager {
      * @param txtRecordTlvBuffer The TLV buffer containing the TXT record.
      * @return The TXT record map.
      */
-    @FlaggedApi(FLAG_SEND_SERVICE_SPECIFIC_INFO_IN_BOOTSTRAPPING_REQUEST)
     public @NonNull static Map<String, String> createTxtRecordMap(
             @NonNull byte[] txtRecordTlvBuffer) {
         Objects.requireNonNull(txtRecordTlvBuffer, "txtRecordTlvBuffer cannot be null");

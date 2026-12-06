@@ -732,8 +732,7 @@ public class ApConfigUtil {
         }
 
         // 2 and 6 GHz DBS
-        if (flags.upgradeSingle6ghzHotspotToDualBand()
-                && context.getResourceCache().getBoolean(
+        if (context.getResourceCache().getBoolean(
                         R.bool.config_wifiSoftapUpgradeTetheredTo2g6gBridgedIfBandIs6g)
                 && (config.getBand() & BAND_6GHZ) != 0
                 && capability.getSupportedChannelList(BAND_2GHZ).length > 0
@@ -990,7 +989,7 @@ public class ApConfigUtil {
         int numberOfMLDSupported = context.getResourceCache()
                 .getInteger(R.integer.config_wifiSoftApMaxNumberMLDSupported);
         if (numberOfMLDSupported > 0) {
-            if (Flags.multipleMldOnSapSupported() && !chipSupportsMultipleMld) {
+            if (!chipSupportsMultipleMld) {
                 // Chip doesn't support multiple mld on SoftAp
                 return 1;
             }

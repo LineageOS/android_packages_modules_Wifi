@@ -786,6 +786,19 @@ public class InformationElementUtil {
                 throw new IllegalArgumentException("Element id is not HE_OPERATION");
             }
 
+            // Clear state before parsing
+            mPresent = false;
+            mTwtRequired = false;
+            mVhtInfoPresent = false;
+            m6GhzInfoPresent = false;
+            mBssColorDisabled = true;
+            mChannelWidth = ScanResult.UNSPECIFIED;
+            mApType6GHz = ApType6GHz.AP_TYPE_6GHZ_UNKNOWN;
+            mPrimaryChannel = 0;
+            mCenterFreqSeg0 = 0;
+            mCenterFreqSeg1 = 0;
+            mVhtInfo = null;
+
             // Make sure the byte array length is at least the fixed size
             if (ie.bytes.length < HE_OPERATION_BASIC_LENGTH) {
                 if (DBG) {
@@ -795,13 +808,13 @@ public class InformationElementUtil {
                 return;
             }
 
-            mTwtRequired = (ie.bytes[0] & TWT_REQUIRED_MASK) != 0;
-            mVhtInfoPresent = (ie.bytes[1] & VHT_OPERATION_INFO_PRESENT_MASK) != 0;
-            m6GhzInfoPresent = (ie.bytes[2] & HE_6GHZ_INFO_PRESENT_MASK) != 0;
+            boolean twtRequired = (ie.bytes[0] & TWT_REQUIRED_MASK) != 0;
+            boolean vhtInfoPresent = (ie.bytes[1] & VHT_OPERATION_INFO_PRESENT_MASK) != 0;
+            boolean he6GhzInfoPresent = (ie.bytes[2] & HE_6GHZ_INFO_PRESENT_MASK) != 0;
             boolean coHostedBssPresent = (ie.bytes[1] & CO_HOSTED_BSS_PRESENT_MASK) != 0;
-            int expectedLen = HE_OPERATION_BASIC_LENGTH + (mVhtInfoPresent ? 3 : 0)
-                    + (coHostedBssPresent ? 1 : 0) + (m6GhzInfoPresent ? 5 : 0);
-            mBssColorDisabled = (ie.bytes[3] & HE_BSS_COLOR_DISABLED_MASK) != 0;
+            int expectedLen = HE_OPERATION_BASIC_LENGTH + (vhtInfoPresent ? 3 : 0)
+                    + (coHostedBssPresent ? 1 : 0) + (he6GhzInfoPresent ? 5 : 0);
+            boolean bssColorDisabled = (ie.bytes[3] & HE_BSS_COLOR_DISABLED_MASK) != 0;
 
             // Make sure the byte array length is at least fitting the known parameters
             if (ie.bytes.length < expectedLen) {
@@ -811,6 +824,12 @@ public class InformationElementUtil {
                 // Skipping parsing of the IE
                 return;
             }
+
+            // Apply parsed values only after validation passes
+            mTwtRequired = twtRequired;
+            mVhtInfoPresent = vhtInfoPresent;
+            m6GhzInfoPresent = he6GhzInfoPresent;
+            mBssColorDisabled = bssColorDisabled;
 
             // Passed all checks, IE is ready for decoding
             mPresent = true;
@@ -2367,7 +2386,6 @@ public class InformationElementUtil {
                         parseWpaOneElement(ie, unknownAkmMap);
                     }
                     if (isWpsElement(ie)) {
-                        // TODO(b/62134557): parse WPS IE to provide finer granularity information.
                         isWPS = true;
                     }
                     if (isOweSupported && isOweElement(ie)) {
@@ -2899,7 +2917,9 @@ public class InformationElementUtil {
                 char letter3 = (char) (data.get() & Constants.BYTE_MASK);
                 // See 802.11 spec dot11CountryString definition.
                 // ' ', 'O', 'I' are for all operation, outdoor, indoor environments, respectively.
-                mValid = (letter3 == ' ' || letter3 == 'O' || letter3 == 'I')
+                // or a value 1–6 indicating an operating class table.
+                mValid = (letter3 == ' ' || letter3 == 'O' || letter3 == 'I'
+                        || (letter3 >= 0x01 && letter3 <= 0x06))
                         && Character.isLetterOrDigit((int) letter1)
                         && Character.isLetterOrDigit((int) letter2);
                 if (mValid) {

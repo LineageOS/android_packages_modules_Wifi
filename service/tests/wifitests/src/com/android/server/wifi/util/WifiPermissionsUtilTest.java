@@ -17,23 +17,24 @@
 package com.android.server.wifi.util;
 
 import static android.Manifest.permission.ACCESS_FINE_LOCATION;
-import static android.Manifest.permission.NETWORK_CARRIER_PROVISIONING;
 import static android.Manifest.permission.NEARBY_WIFI_DEVICES;
+import static android.Manifest.permission.NETWORK_CARRIER_PROVISIONING;
 import static android.Manifest.permission.RENOUNCE_PERMISSIONS;
 import static android.Manifest.permission.REQUEST_COMPANION_PROFILE_AUTOMOTIVE_PROJECTION;
 import static android.Manifest.permission.REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING;
 import static android.content.pm.PackageManager.GET_PERMISSIONS;
 import static android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -47,7 +48,9 @@ import static org.mockito.Mockito.withSettings;
 import android.Manifest;
 import android.app.AppOpsManager;
 import android.app.admin.DevicePolicyManager;
+import android.app.admin.PolicyIdentifier;
 import android.app.admin.WifiSsidPolicy;
+import android.app.admin.policy.DeviceConnectivityManagement.Wifi;
 import android.content.AttributionSource;
 import android.content.ComponentName;
 import android.content.ContentResolver;
@@ -1037,6 +1040,62 @@ public class WifiPermissionsUtilTest extends WifiBaseTest {
     }
 
     @Test
+    public void testCanManageNetwork() throws Exception {
+        setupMocks();
+        WifiPermissionsUtil wifiPermissionsUtil = new WifiPermissionsUtil(mMockPermissionsWrapper,
+                mMockContext, mMockUserManager, mWifiInjector);
+        wifiPermissionsUtil.enableVerboseLogging(true);
+
+        when(mMockContext.getSystemService(DevicePolicyManager.class))
+                .thenReturn(mDevicePolicyManager);
+
+        // 1. Caller is DO -> should return true.
+        when(mDevicePolicyManager.getDeviceOwnerComponentOnAnyUser())
+                .thenReturn(new ComponentName(TEST_PACKAGE_NAME, ""));
+        when(mDevicePolicyManager.getDeviceOwnerUser())
+                .thenReturn(UserHandle.getUserHandleForUid(MANAGED_PROFILE_UID));
+        assertTrue(wifiPermissionsUtil.canManageNetwork(
+                MANAGED_PROFILE_UID, TEST_PACKAGE_NAME));
+
+        // 2. Caller is PO -> should return true.
+        when(mDevicePolicyManager.getDeviceOwnerComponentOnAnyUser()).thenReturn(null);
+        when(mDevicePolicyManager.isProfileOwnerApp(TEST_PACKAGE_NAME)).thenReturn(true);
+        assertTrue(wifiPermissionsUtil.canManageNetwork(
+                MANAGED_PROFILE_UID, TEST_PACKAGE_NAME));
+
+        // 3. Caller is neither DO nor PO -> should return false.
+        when(mDevicePolicyManager.isProfileOwnerApp(TEST_PACKAGE_NAME)).thenReturn(false);
+        assertFalse(wifiPermissionsUtil.canManageNetwork(
+                MANAGED_PROFILE_UID, TEST_PACKAGE_NAME));
+
+        // 4. isUserController and isDeviceController are hardcoded to false
+        assertFalse(wifiPermissionsUtil.isUserController(MANAGED_PROFILE_UID));
+        assertFalse(wifiPermissionsUtil.isDeviceController(MANAGED_PROFILE_UID));
+    }
+
+    @Test
+    public void testCanOverrideNetwork() throws Exception {
+        setupMocks();
+        WifiPermissionsUtil wifiPermissionsUtil = new WifiPermissionsUtil(mMockPermissionsWrapper,
+                mMockContext, mMockUserManager, mWifiInjector);
+        wifiPermissionsUtil.enableVerboseLogging(true);
+
+        when(mMockContext.createPackageContextAsUser(
+                TEST_WIFI_STACK_APK_NAME, 0, UserHandle.getUserHandleForUid(MANAGED_PROFILE_UID)))
+                .thenReturn(mMockContext);
+        when(mMockContext.getSystemService(DevicePolicyManager.class))
+                .thenReturn(mDevicePolicyManager);
+
+        // Caller is DO -> should return true.
+        when(mDevicePolicyManager.getDeviceOwnerComponentOnAnyUser())
+                .thenReturn(new ComponentName(TEST_PACKAGE_NAME, ""));
+        when(mDevicePolicyManager.getDeviceOwnerUser())
+                .thenReturn(UserHandle.getUserHandleForUid(MANAGED_PROFILE_UID));
+        assertTrue(wifiPermissionsUtil.canOverrideNetwork(
+                MANAGED_PROFILE_UID, TEST_PACKAGE_NAME));
+    }
+
+    @Test
     public void testIsLegacyDeviceAdmin() throws Exception {
         setupMocks();
         WifiPermissionsUtil wifiPermissionsUtil = new WifiPermissionsUtil(mMockPermissionsWrapper,
@@ -1079,7 +1138,7 @@ public class WifiPermissionsUtilTest extends WifiBaseTest {
      * of an organization owned device.
      */
     @Test
-    public void testIsProfileOwnerOfOrganizationOwnedDevice() throws Exception {
+    public void testIsOrganizationOwnedDeviceAdmin() throws Exception {
         setupMocks();
         WifiPermissionsUtil wifiPermissionsUtil = new WifiPermissionsUtil(mMockPermissionsWrapper,
                 mMockContext, mMockUserManager, mWifiInjector);
@@ -1098,27 +1157,27 @@ public class WifiPermissionsUtilTest extends WifiBaseTest {
                 .thenReturn(packageNames);
 
         when(mDevicePolicyManager.isProfileOwnerApp(TEST_PACKAGE_NAME)).thenReturn(true);
-        assertTrue(wifiPermissionsUtil.isProfileOwnerOfOrganizationOwnedDevice(
-                MANAGED_PROFILE_UID));
+        assertTrue(wifiPermissionsUtil.isOrganizationOwnedDeviceAdmin(
+                MANAGED_PROFILE_UID, TEST_PACKAGE_NAME));
 
         when(mDevicePolicyManager.isProfileOwnerApp(TEST_PACKAGE_NAME)).thenReturn(false);
-        assertFalse(wifiPermissionsUtil.isProfileOwnerOfOrganizationOwnedDevice(
-                MANAGED_PROFILE_UID));
+        assertFalse(wifiPermissionsUtil.isOrganizationOwnedDeviceAdmin(
+                MANAGED_PROFILE_UID, TEST_PACKAGE_NAME));
         when(mDevicePolicyManager.isProfileOwnerApp(TEST_PACKAGE_NAME)).thenReturn(true);
 
         // Package does not exist for uid.
         when(mMockContext.getPackageManager().getPackagesForUid(MANAGED_PROFILE_UID))
                 .thenReturn(null);
-        assertFalse(wifiPermissionsUtil.isProfileOwnerOfOrganizationOwnedDevice(
-                MANAGED_PROFILE_UID));
+        assertFalse(wifiPermissionsUtil.isOrganizationOwnedDeviceAdmin(
+                MANAGED_PROFILE_UID, TEST_PACKAGE_NAME));
         when(mMockContext.getPackageManager().getPackagesForUid(MANAGED_PROFILE_UID))
                 .thenReturn(packageNames);
 
         // DevicePolicyManager does not exist.
         when(mMockContext.getSystemService(DevicePolicyManager.class))
                 .thenReturn(null);
-        assertFalse(wifiPermissionsUtil.isProfileOwnerOfOrganizationOwnedDevice(
-                MANAGED_PROFILE_UID));
+        assertFalse(wifiPermissionsUtil.isOrganizationOwnedDeviceAdmin(
+                MANAGED_PROFILE_UID, TEST_PACKAGE_NAME));
     }
 
     /**
@@ -1998,6 +2057,39 @@ public class WifiPermissionsUtilTest extends WifiBaseTest {
     }
 
     /**
+     * Test that isAdminRestrictedNetwork returns true due to minimum security level restriction
+     * when WEP exclusion flag is enabled.
+     */
+    @Test
+    public void testIsAdminRestrictedNetworkSecurityLevelRestriction_WepExcluded()
+            throws Exception {
+        assumeTrue(android.net.wifi.util.Environment.isAtLeast26Q4());
+        mSession = ExtendedMockito.mockitoSession()
+                .mockStatic(android.app.admin.flags.Flags.class,
+                        withSettings().lenient())
+                .strictness(Strictness.LENIENT)
+                .startMocking();
+        when(android.app.admin.flags.Flags.dpmSecurityLevelWpaOnly()).thenReturn(true);
+
+        WifiConfiguration config = new WifiConfiguration();
+        config.networkId = TEST_NETWORK_ID;
+        config.SSID = TEST_SSID;
+        config.setSecurityParams(WifiConfiguration.SECURITY_TYPE_WEP);
+
+        when(mMockContext.getSystemService(DevicePolicyManager.class))
+                .thenReturn(mDevicePolicyManager);
+        when(mDevicePolicyManager.getMinimumRequiredWifiSecurityLevel()).thenReturn(
+                DevicePolicyManager.WIFI_SECURITY_PERSONAL_WPA);
+
+        setupTestCase();
+        WifiPermissionsUtil codeUnderTest = new WifiPermissionsUtil(mMockPermissionsWrapper,
+                mMockContext, mMockUserManager, mWifiInjector);
+        codeUnderTest.enableVerboseLogging(true);
+
+        assertTrue(codeUnderTest.isAdminRestrictedNetwork(config));
+    }
+
+    /**
      * Test isSignedWithPlatformKey
      */
     @Test
@@ -2102,6 +2194,130 @@ public class WifiPermissionsUtilTest extends WifiBaseTest {
         assertFalse(codeUnderTest.isSharedOrPrivateConfigUserRestrictionSet(false));
     }
 
+    @Test
+    public void testIsPolicyRestrictedNetwork() throws Exception {
+        assumeTrue(android.net.wifi.util.Environment.isAtLeast27Q2());
+        mSession =
+                ExtendedMockito.mockitoSession()
+                        .mockStatic(com.android.wifi.flags.Flags.class, withSettings().lenient())
+                        .mockStatic(android.app.admin.flags.Flags.class, withSettings().lenient())
+                        .strictness(Strictness.LENIENT)
+                        .startMocking();
+
+        setupTestCase();
+        WifiPermissionsUtil codeUnderTest =
+                new WifiPermissionsUtil(
+                        mMockPermissionsWrapper, mMockContext,
+                        mMockUserManager, mWifiInjector);
+
+        when(mMockContext.getSystemService(DevicePolicyManager.class))
+                .thenReturn(mDevicePolicyManager);
+
+        WifiConfiguration unmanagedConfig = mock(WifiConfiguration.class);
+        when(unmanagedConfig.isManaged()).thenReturn(false);
+        WifiConfiguration managedConfig = mock(WifiConfiguration.class);
+        when(managedConfig.isManaged()).thenReturn(true);
+
+        Set<PolicyIdentifier> policySet = Set.of(Wifi.WIFI_NETWORK_SELECTION);
+
+        // Scenario 1: Flags enabled, policy set to MANAGED_ONLY -> unmanaged
+        // configs are restricted
+        when(com.android.wifi.flags.Flags.managedWifiForMum()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamlining()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamliningWifiNetworkSelection())
+                .thenReturn(true);
+        when(mDevicePolicyManager.getResolvedDeviceWidePolicy(Wifi.WIFI_NETWORK_SELECTION))
+                .thenReturn(Wifi.WIFI_NETWORK_SELECTION_MANAGED_ONLY);
+        assertTrue(codeUnderTest.isPolicyRestrictedNetwork(unmanagedConfig, policySet));
+        assertTrue(codeUnderTest.isPolicyRestrictedNetwork(null, policySet));
+        assertFalse(codeUnderTest.isPolicyRestrictedNetwork(managedConfig, policySet));
+
+        // Scenario 2: Flags enabled, policy set to MANAGED_WHEN_AVAILABLE ->
+        // unmanaged configs are restricted
+        when(mDevicePolicyManager.getResolvedDeviceWidePolicy(Wifi.WIFI_NETWORK_SELECTION))
+                .thenReturn(Wifi.WIFI_NETWORK_SELECTION_MANAGED_WHEN_AVAILABLE);
+        assertTrue(codeUnderTest.isPolicyRestrictedNetwork(unmanagedConfig, policySet));
+        assertTrue(codeUnderTest.isPolicyRestrictedNetwork(null, policySet));
+        assertFalse(codeUnderTest.isPolicyRestrictedNetwork(managedConfig, policySet));
+
+        // Scenario 3: Flags enabled, policy set to NO_RESTRICTION
+        when(mDevicePolicyManager.getResolvedDeviceWidePolicy(Wifi.WIFI_NETWORK_SELECTION))
+                .thenReturn(Wifi.WIFI_NETWORK_SELECTION_NO_RESTRICTION);
+        assertFalse(codeUnderTest.isPolicyRestrictedNetwork(unmanagedConfig, policySet));
+        assertFalse(codeUnderTest.isPolicyRestrictedNetwork(null, policySet));
+        assertFalse(codeUnderTest.isPolicyRestrictedNetwork(managedConfig, policySet));
+
+        // Scenario 4: Flag managedWifiForMum disabled
+        when(com.android.wifi.flags.Flags.managedWifiForMum()).thenReturn(false);
+        when(mDevicePolicyManager.getResolvedDeviceWidePolicy(Wifi.WIFI_NETWORK_SELECTION))
+                .thenReturn(Wifi.WIFI_NETWORK_SELECTION_MANAGED_ONLY);
+        assertFalse(codeUnderTest.isPolicyRestrictedNetwork(unmanagedConfig, policySet));
+        assertFalse(codeUnderTest.isPolicyRestrictedNetwork(null, policySet));
+        assertFalse(codeUnderTest.isPolicyRestrictedNetwork(managedConfig, policySet));
+
+        // Scenario 5: Policy is MANAGED_ONLY, but policies Set does not contain
+        // WIFI_NETWORK_SELECTION
+        when(com.android.wifi.flags.Flags.managedWifiForMum()).thenReturn(true);
+        when(mDevicePolicyManager.getResolvedDeviceWidePolicy(Wifi.WIFI_NETWORK_SELECTION))
+                .thenReturn(Wifi.WIFI_NETWORK_SELECTION_MANAGED_ONLY);
+        assertFalse(
+                codeUnderTest.isPolicyRestrictedNetwork(unmanagedConfig, Collections.emptySet()));
+        assertFalse(codeUnderTest.isPolicyRestrictedNetwork(null, Collections.emptySet()));
+        assertFalse(codeUnderTest.isPolicyRestrictedNetwork(managedConfig, Collections.emptySet()));
+    }
+
+    @Test
+    public void testIsWifiNetworkSelectionPolicyRestricted() throws Exception {
+        assumeTrue(android.net.wifi.util.Environment.isAtLeast27Q2());
+        mSession =
+                ExtendedMockito.mockitoSession()
+                        .mockStatic(com.android.wifi.flags.Flags.class, withSettings().lenient())
+                        .mockStatic(android.app.admin.flags.Flags.class, withSettings().lenient())
+                        .strictness(Strictness.LENIENT)
+                        .startMocking();
+
+        setupTestCase();
+        WifiPermissionsUtil codeUnderTest =
+                new WifiPermissionsUtil(
+                        mMockPermissionsWrapper, mMockContext,
+                        mMockUserManager, mWifiInjector);
+
+        when(mMockContext.getSystemService(DevicePolicyManager.class))
+                .thenReturn(mDevicePolicyManager);
+
+        WifiConfiguration unmanagedConfig = mock(WifiConfiguration.class);
+        when(unmanagedConfig.isManaged()).thenReturn(false);
+        WifiConfiguration managedConfig = mock(WifiConfiguration.class);
+        when(managedConfig.isManaged()).thenReturn(true);
+
+        // Scenario 1: Flags enabled, policy set to MANAGED_ONLY -> unmanaged
+        // configs are restricted
+        when(com.android.wifi.flags.Flags.managedWifiForMum()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamlining()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamliningWifiNetworkSelection())
+                .thenReturn(true);
+        when(mDevicePolicyManager.getResolvedDeviceWidePolicy(Wifi.WIFI_NETWORK_SELECTION))
+                .thenReturn(Wifi.WIFI_NETWORK_SELECTION_MANAGED_ONLY);
+        assertTrue(codeUnderTest.isWifiNetworkSelectionPolicyRestricted(unmanagedConfig));
+        assertTrue(codeUnderTest.isWifiNetworkSelectionPolicyRestricted(null));
+        assertFalse(codeUnderTest.isWifiNetworkSelectionPolicyRestricted(managedConfig));
+
+        // Scenario 2: Flags enabled, policy set to NO_RESTRICTION
+        when(mDevicePolicyManager.getResolvedDeviceWidePolicy(Wifi.WIFI_NETWORK_SELECTION))
+                .thenReturn(Wifi.WIFI_NETWORK_SELECTION_NO_RESTRICTION);
+        assertFalse(codeUnderTest.isWifiNetworkSelectionPolicyRestricted(unmanagedConfig));
+        assertFalse(codeUnderTest.isWifiNetworkSelectionPolicyRestricted(null));
+        assertFalse(codeUnderTest.isWifiNetworkSelectionPolicyRestricted(managedConfig));
+
+        // Scenario 3: Flag managedWifiForMum disabled
+        when(com.android.wifi.flags.Flags.managedWifiForMum()).thenReturn(false);
+        when(mDevicePolicyManager.getResolvedDeviceWidePolicy(Wifi.WIFI_NETWORK_SELECTION))
+                .thenReturn(Wifi.WIFI_NETWORK_SELECTION_MANAGED_ONLY);
+        assertFalse(codeUnderTest.isWifiNetworkSelectionPolicyRestricted(unmanagedConfig));
+        assertFalse(codeUnderTest.isWifiNetworkSelectionPolicyRestricted(null));
+        assertFalse(codeUnderTest.isWifiNetworkSelectionPolicyRestricted(managedConfig));
+    }
+
     public void testAreTwoAppsFromSameUser()
              throws Exception {
         // static mocking
@@ -2121,6 +2337,63 @@ public class WifiPermissionsUtilTest extends WifiBaseTest {
         when(UserHandle.getUserHandleForUid(eq(TEST_CALLING_UID))).thenReturn(testUserHandle);
         when(UserHandle.getUserHandleForUid(eq(otherCallingUid))).thenReturn(testUserHandle);
         assertTrue(codeUnderTest.areTwoAppsFromSameUser(TEST_CALLING_UID, otherCallingUid));
+    }
+
+    @Test
+    public void testGetWifiNetworkSelectionPolicy_returnsRestrictionPolicy() throws Exception {
+        assumeTrue(android.net.wifi.util.Environment.isAtLeast27Q2());
+        mSession =
+                ExtendedMockito.mockitoSession()
+                        .mockStatic(com.android.wifi.flags.Flags.class, withSettings().lenient())
+                        .mockStatic(android.app.admin.flags.Flags.class, withSettings().lenient())
+                        .strictness(Strictness.LENIENT)
+                        .startMocking();
+        when(com.android.wifi.flags.Flags.managedWifiForMum()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamlining()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamliningWifiNetworkSelection())
+                .thenReturn(true);
+
+        setupTestCase();
+        WifiPermissionsUtil codeUnderTest =
+                new WifiPermissionsUtil(
+                        mMockPermissionsWrapper, mMockContext, mMockUserManager, mWifiInjector);
+
+        DevicePolicyManager dpm = mock(DevicePolicyManager.class);
+        when(mMockContext.getSystemService(DevicePolicyManager.class)).thenReturn(dpm);
+        when(dpm.getResolvedDeviceWidePolicy(Wifi.WIFI_NETWORK_SELECTION))
+                .thenReturn(Wifi.WIFI_NETWORK_SELECTION_MANAGED_ONLY);
+
+        assertEquals(
+                Wifi.WIFI_NETWORK_SELECTION_MANAGED_ONLY,
+                codeUnderTest.getWifiNetworkSelectionPolicy());
+    }
+
+    @Test
+    public void testGetWifiNetworkSelectionPolicy_flagDisabled_returnsNoRestriction()
+            throws Exception {
+        assumeTrue(SdkLevel.isAtLeastC());
+        mSession =
+                ExtendedMockito.mockitoSession()
+                        .mockStatic(com.android.wifi.flags.Flags.class, withSettings().lenient())
+                        .mockStatic(android.app.admin.flags.Flags.class, withSettings().lenient())
+                        .mockStatic(SdkLevel.class, withSettings().lenient())
+                        .strictness(Strictness.LENIENT)
+                        .startMocking();
+        when(SdkLevel.isAtLeastB()).thenReturn(true);
+        // Disable feature flag
+        when(com.android.wifi.flags.Flags.managedWifiForMum()).thenReturn(false);
+        when(android.app.admin.flags.Flags.policyStreamlining()).thenReturn(true);
+        when(android.app.admin.flags.Flags.policyStreamliningWifiNetworkSelection())
+                .thenReturn(true);
+
+        setupTestCase();
+        WifiPermissionsUtil codeUnderTest =
+                new WifiPermissionsUtil(
+                        mMockPermissionsWrapper, mMockContext, mMockUserManager, mWifiInjector);
+
+        assertEquals(
+                Wifi.WIFI_NETWORK_SELECTION_NO_RESTRICTION,
+                codeUnderTest.getWifiNetworkSelectionPolicy());
     }
 
     @Test

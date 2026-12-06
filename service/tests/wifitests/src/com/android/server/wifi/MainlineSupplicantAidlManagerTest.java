@@ -20,7 +20,9 @@ import static com.android.dx.mockito.inline.extended.ExtendedMockito.mockitoSess
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -43,7 +45,6 @@ import androidx.test.filters.SmallTest;
 
 import com.android.server.wifi.WifiNative.SupplicantDeathEventHandler;
 import com.android.server.wifi.aware.AwareIfaceAidlSupplicantImpl;
-import com.android.wifi.flags.Flags;
 
 import org.junit.After;
 import org.junit.Before;
@@ -105,7 +106,6 @@ public class MainlineSupplicantAidlManagerTest extends WifiBaseTest {
         mStaticMockSession = mockitoSession()
                 .mockStatic(BuildProperties.class, withSettings().lenient())
                 .mockStatic(Environment.class, withSettings().lenient())
-                .mockStatic(Flags.class, withSettings().lenient())
                 .startMocking();
         mIMainlineSupplicantSpy = mIMainlineSupplicant;
         mWifiThreadRunner = new WifiThreadRunner(new Handler(mTestLooper.getLooper()));
@@ -116,7 +116,8 @@ public class MainlineSupplicantAidlManagerTest extends WifiBaseTest {
         when(BuildProperties.getInstance()).thenReturn(mBuildProperties);
         when(mIMainlineSupplicant.asBinder()).thenReturn(mMainlineSupplicantBinder);
         when(mIMainlineSupplicant.getVendorSupplicant()).thenReturn(mISupplicant);
-        when(mIMainlineSupplicant.addNanInterface("aware0")).thenReturn(mISupplicantNanIface);
+        when(mIMainlineSupplicant.addNanInterface(eq("aware0"), any(byte[].class)))
+                .thenReturn(mISupplicantNanIface);
 
         mDut = new MainlineSupplicantAidlManagerSpy(mWifiInjector);
     }
@@ -137,7 +138,6 @@ public class MainlineSupplicantAidlManagerTest extends WifiBaseTest {
         when(mBuildProperties.isUserBuild()).thenReturn(false);
         when(Environment.isSdkAtLeastB()).thenReturn(true);
         when(Environment.isMainlineSupplicantBinaryInWifiApex()).thenReturn(true);
-        when(Flags.mainlineSupplicant()).thenReturn(true);
         when(mPackageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)).thenReturn(false);
         when(mPackageManager.hasSystemFeature(PackageManager.FEATURE_EMBEDDED)).thenReturn(false);
         when(mPackageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)).thenReturn(false);
@@ -152,8 +152,6 @@ public class MainlineSupplicantAidlManagerTest extends WifiBaseTest {
                 com.android.wifi.resources.R.bool.config_wifiMainlineSupplicantEnabled))
                 .thenReturn(false);
         when(mBuildProperties.isUserBuild()).thenReturn(false);
-        //when(SdkLevel.isAtLeastU()).thenReturn(true);
-        when(Flags.mainlineSupplicant()).thenReturn(true);
         assertFalse(MainlineSupplicantAidlManager.isServiceAvailable(mWifiContext));
     }
 
@@ -163,19 +161,6 @@ public class MainlineSupplicantAidlManagerTest extends WifiBaseTest {
                 com.android.wifi.resources.R.bool.config_wifiMainlineSupplicantEnabled))
                 .thenReturn(true);
         when(mBuildProperties.isUserBuild()).thenReturn(true);
-        //when(SdkLevel.isAtLeastU()).thenReturn(true);
-        when(Flags.mainlineSupplicant()).thenReturn(true);
-        assertFalse(MainlineSupplicantAidlManager.isServiceAvailable(mWifiContext));
-    }
-
-    @Test
-    public void testIsServiceAvailableMissingFlag() {
-        when(mResources.getBoolean(
-                com.android.wifi.resources.R.bool.config_wifiMainlineSupplicantEnabled))
-                .thenReturn(true);
-        when(mBuildProperties.isUserBuild()).thenReturn(false);
-        //when(SdkLevel.isAtLeastU()).thenReturn(true);
-        when(Flags.mainlineSupplicant()).thenReturn(false);
         assertFalse(MainlineSupplicantAidlManager.isServiceAvailable(mWifiContext));
     }
 
@@ -185,8 +170,6 @@ public class MainlineSupplicantAidlManagerTest extends WifiBaseTest {
                 com.android.wifi.resources.R.bool.config_wifiMainlineSupplicantEnabled))
                 .thenReturn(true);
         when(mBuildProperties.isUserBuild()).thenReturn(false);
-        //when(SdkLevel.isAtLeastU()).thenReturn(true);
-        when(Flags.mainlineSupplicant()).thenReturn(true);
         when(mPackageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)).thenReturn(true);
         assertFalse(MainlineSupplicantAidlManager.isServiceAvailable(mWifiContext));
     }
@@ -197,7 +180,6 @@ public class MainlineSupplicantAidlManagerTest extends WifiBaseTest {
                 com.android.wifi.resources.R.bool.config_wifiMainlineSupplicantEnabled))
                 .thenReturn(true);
         when(mBuildProperties.isUserBuild()).thenReturn(false);
-        when(Flags.mainlineSupplicant()).thenReturn(true);
         assertTrue(mDut.startDaemon());
         assertTrue(mDut.isInitializationComplete());
         ArgumentCaptor<IBinder.DeathRecipient> deathRecipientCaptor =
@@ -211,7 +193,6 @@ public class MainlineSupplicantAidlManagerTest extends WifiBaseTest {
                 com.android.wifi.resources.R.bool.config_wifiMainlineSupplicantEnabled))
                 .thenReturn(true);
         when(mBuildProperties.isUserBuild()).thenReturn(false);
-        when(Flags.mainlineSupplicant()).thenReturn(true);
         mIMainlineSupplicantSpy = null;
         assertFalse(mDut.startDaemon());
         assertFalse(mDut.isInitializationComplete());
@@ -239,7 +220,7 @@ public class MainlineSupplicantAidlManagerTest extends WifiBaseTest {
     public void testGetWifiNanIface() throws Exception {
         testStartDaemon();
         AwareIfaceAidlSupplicantImpl iface = mDut.getWifiNanIface("aware0");
-        verify(mIMainlineSupplicant).addNanInterface("aware0");
+        verify(mIMainlineSupplicant).addNanInterface(eq("aware0"), any(byte[].class));
         iface.getName();
         verify(mISupplicantNanIface).getName();
     }
@@ -272,15 +253,5 @@ public class MainlineSupplicantAidlManagerTest extends WifiBaseTest {
         mTestLooper.dispatchAll();
         // Should not have any more interactions.
         verifyNoMoreInteractions(deathEventHandler);
-    }
-
-    @Test
-    public void testIsAwareSupported() {
-        when(mResources.getBoolean(
-                com.android.wifi.resources.R.bool.config_supplicantAwareEnabled)).thenReturn(false);
-        assertFalse(mDut.isAwareSupported());
-        when(mResources.getBoolean(
-                com.android.wifi.resources.R.bool.config_supplicantAwareEnabled)).thenReturn(true);
-        assertTrue(mDut.isAwareSupported());
     }
 }

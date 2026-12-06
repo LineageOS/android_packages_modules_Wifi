@@ -16,19 +16,17 @@
 
 package android.net.wifi.aware;
 
-import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
 import android.annotation.SystemApi;
 import android.os.Parcel;
 import android.os.Parcelable;
 
-import com.android.wifi.flags.Flags;
 
 /**
  * An object to use with {@link WifiAwareManager#setAwareParams(AwareParams)} specifying
  * configuration of the Wi-Fi Aware protocol implementation.
- * @hide
  */
 @SystemApi
 public final class AwareParams implements Parcelable {
@@ -50,7 +48,6 @@ public final class AwareParams implements Parcelable {
     /**
      * An integer representing the NDP session limit is not set.
      */
-    @FlaggedApi(Flags.FLAG_ALLOW_OVERRIDE_MAX_NDP_SESSION)
     public static final int NDP_SESSION_LIMIT_UNSET = 0;
 
     /**
@@ -115,8 +112,8 @@ public final class AwareParams implements Parcelable {
     /**
      * Set the discovery windows (DW) for 6Ghz reserved.
      * @param dw An integer specifying the discovery window (DW) interval
-     * @hide
      */
+    @Hide
     public void setDiscoveryWindow6Ghz(@IntRange(from = 0) int dw) {
         mDw6Ghz = dw;
     }
@@ -199,8 +196,8 @@ public final class AwareParams implements Parcelable {
      * @return an integer represents discovery window interval, {@link #UNSET_PARAMETER} represent
      * this parameter is not
      * set
-     * @hide
      */
+    @Hide
     public int getDiscoveryWindowWakeInterval6Ghz() {
         return mDw24Ghz;
     }
@@ -253,7 +250,6 @@ public final class AwareParams implements Parcelable {
      *               {@link #NDP_SESSION_LIMIT_UNSET}
      *               will remove the limit - use the device capabilities
      */
-    @FlaggedApi(Flags.FLAG_ALLOW_OVERRIDE_MAX_NDP_SESSION)
     public void setNdpSessionLimit(@IntRange(from = NDP_SESSION_LIMIT_UNSET) int maxNum) {
         if (maxNum < NDP_SESSION_LIMIT_UNSET) {
             throw new IllegalArgumentException("Max NDP session number must be at least 0");
@@ -265,7 +261,6 @@ public final class AwareParams implements Parcelable {
      * Get the NDP session limit
      * @return The number of max NDP session allow to use
      */
-    @FlaggedApi(Flags.FLAG_ALLOW_OVERRIDE_MAX_NDP_SESSION)
     public int getNdpSessionLimit() {
         return mNdpSessionLimit;
     }
@@ -287,7 +282,6 @@ public final class AwareParams implements Parcelable {
         dest.writeInt(mNdpSessionLimit);
     }
 
-    /** @hide */
     @Override
     public String toString() {
         StringBuffer sbf = new StringBuffer();

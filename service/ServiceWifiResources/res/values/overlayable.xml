@@ -126,6 +126,9 @@
           <item type="bool" name="config_wifiSoftapHeSuBeamformeeSupported" />
           <item type="bool" name="config_wifiSoftapHeMuBeamformerSupported" />
           <item type="bool" name="config_wifiSoftapHeTwtSupported" />
+          <item type="bool" name="config_wifiSoftapEhtSuBeamformerSupported" />
+          <item type="bool" name="config_wifiSoftapEhtSuBeamformeeSupported" />
+          <item type="bool" name="config_wifiSoftapEhtMuBeamformerSupported" />
           <item type="bool" name="config_wifiLocalOnlyHotspot6ghz" />
           <item type="bool" name="config_wifi_local_only_hotspot_5ghz" />
           <item type="bool" name="config_wifiSaveFactoryMacToWifiConfigStore" />
@@ -267,7 +270,9 @@
           <item type="array" name="config_wifiDisableReasonAuthenticationFailureCarrierSpecificDurationMs_carrier_overrides" />
           <item type="array" name="config_wifiEapFailureConfig" />
           <item type="bool" name="config_wifiAllowMultipleNetworksOnSameAwareNdi"/>
+          <item type="bool" name="config_wifiAwareAllowNdpCreationExceedMaxLimit"/>
           <item type="integer" name="config_wifiAwareInstantCommunicationModeDurationMillis" />
+          <item type="integer" name="config_wifiAwareNdiLimit" />
           <item type="bool" name="config_wifiSupportChannelOnDataPath"/>
           <item type="integer" name="config_wifiTrafficPollerTxPacketThreshold"/>
           <item type="integer" name="config_wifiTrafficPollerRxPacketThreshold"/>
@@ -355,6 +360,7 @@
           <item type="bool" name="config_wifiSoftApSingleLinkMloInBridgedModeSupported" />
           <item type="bool" name="config_wifiTwtSupported" />
           <item type="bool" name="config_wifiNetworkSelectionSetTargetBssid" />
+          <item type="bool" name="config_wifiSupplicantRoamingSupported" />
           <item type="bool" name="config_wifiWepAllowedControlSupported" />
           <item type="bool" name="config_wifiRsnOverridingEnabled" />
           <item type="bool" name="config_wifi_subsystem_restart_bugreport_enabled" />
@@ -367,6 +373,15 @@
           <item type="bool" name="config_wifiMainlineSupplicantEnabled" />
           <item type="bool" name="config_wificondMigrationEnabled" />
           <item type="array" name="config_wifiMobilityFilterCarrierIdBlocklist" />
+          <item type="array" name="config_wifiCarrierIdsAffectedByMobilityFilter" />
+          <item type="bool" name="config_wifiEnableCarrierMobilityFilterByDefault" />
+          <item type="integer" name="config_wifiAwareSessionIdleTimeoutMs" />
+          <item type="bool" name="config_wifiAwareUseSupplicant" />
+          <item type="bool" name="config_wifiDropConnectionWhenMacConfigurationFails" />
+          <item type="string" name="config_wifiTetheringConfigStateSettingName" />
+          <item type="integer" name="config_wifiTetheringConfigRestrictedValue" />
+          <item type="bool" name="config_wifiAlwaysPreferSharedMechanism" />
+          <item type="bool" name="config_wifiSuppressScansDuringLowLatencyD2d" />
 
           <!-- Params from config.xml that can be overlayed -->
 
@@ -534,6 +549,15 @@
           <item type="string" name="wifi_network_switch_dialog_title_bad_internet" />
           <item type="string" name="wifi_network_switch_dialog_positive_button" />
           <item type="string" name="wifi_network_switch_dialog_negative_button" />
+          <item type="string" name="wifi_aware_pairing_title" />
+          <item type="string" name="wifi_aware_display_pin_instructions" />
+          <item type="string" name="wifi_aware_keypad_pin_instructions" />
+          <item type="string" name="wifi_aware_keypad_pin_instructions_peer" />
+          <item type="string" name="wifi_aware_display_pin_instructions_peer" />
+          <item type="string" name="wifi_aware_pin_input_content_description" />
+          <item type="string" name="wifi_aware_keypad_passphrase_instructions" />
+          <item type="string" name="wifi_aware_keypad_passphrase_instructions_peer" />
+          <item type="string" name="wifi_aware_passphrase_input_hint" />
           <!-- Params from strings.xml that can be overlayed -->
 
           <!-- Params from styles.xml that can be overlayed -->
@@ -567,11 +591,19 @@
           <item type="style" name="wifi_p2p_dialog2_display_password_section" />
           <item type="style" name="wifi_p2p_dialog2_display_password_label" />
           <item type="style" name="wifi_p2p_dialog2_display_password" />
+          <item type="style" name="wifi_aware_pairing_display_dialog" />
+          <item type="style" name="wifi_aware_pairing_keypad_dialog" />
           <!-- Params from styles.xml that can be overlayed -->
+
+          <!-- Params from color/ that can be overlaid -->
+          <item type="color" name="wifi_aware_pin_box_bg_color" />
+          <item type="color" name="wifi_aware_pin_box_stroke_color" />
+          <!-- Params from color/ that can be overlaid -->
 
           <!-- Params from drawable/ that can be overlayed -->
           <item type="drawable" name="stat_notify_wifi_in_range" />
           <item type="drawable" name="ic_wifi_settings" />
+          <item type="drawable" name="wifi_aware_pin_box_bg" />
           <!-- Params from drawable/ that can be overlayed -->
 
           <!-- Params from layout/ that can be overlayed -->
@@ -579,7 +611,24 @@
           <item type="layout" name="wifi_dialog_list_item" />
           <item type="layout" name="wifi_p2p_dialog" />
           <item type="layout" name="wifi_p2p_dialog_row" />
+          <item type="layout" name="wifi_aware_pairing_display_dialog" />
+          <item type="layout" name="wifi_aware_pairing_keypad_dialog" />
+          <item type="layout" name="wifi_aware_pairing_keypad_passphrase_dialog" />
           <!-- Params from layout/ that can be overlayed -->
+
+          <!-- Params from id/ that can be overlaid -->
+          <item type="id" name="pairing_instructions" />
+          <item type="id" name="wifi_aware_display_pin" />
+          <item type="id" name="boxes_container" />
+          <item type="id" name="box1" />
+          <item type="id" name="box2" />
+          <item type="id" name="box3" />
+          <item type="id" name="box4" />
+          <item type="id" name="box5" />
+          <item type="id" name="box6" />
+          <item type="id" name="wifi_aware_pin_input" />
+          <item type="id" name="wifi_aware_passphrase_input" />
+          <!-- Params from id/ that can be overlaid -->
 
         </policy>
         <!-- END VENDOR CUSTOMIZATION -->

@@ -20,13 +20,18 @@ import static com.android.server.wifi.aware.WifiAwareStateManager.NAN_PAIRING_AK
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyShort;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 
+import android.hardware.wifi.supplicant.RttResult;
+import android.hardware.wifi.supplicant.RttType;
+import android.net.MacAddress;
 import android.net.wifi.aware.AwarePairingConfig;
 import android.net.wifi.aware.Characteristics;
 import android.net.wifi.aware.WifiAwareChannelInfo;
+import android.net.wifi.rtt.RangingResult;
 import android.system.wifi.mainline_supplicant.NanBootstrappingConfirmInd;
 import android.system.wifi.mainline_supplicant.NanBootstrappingRequestInd;
 import android.system.wifi.mainline_supplicant.NanCapabilities;
@@ -190,6 +195,58 @@ public class AwareIfaceCallbackSupplicantImplTest extends WifiBaseTest {
     }
 
     @Test
+    public void testEventMatchExtendedSsiWithSdeaHeader() throws Exception {
+        byte discoverySessionId = 1;
+        int peerId = 2;
+        int rangingIndicationType = NanRangingIndication.EGRESS_MET_MASK;
+        int rangingMeasurementInMm = 1000;
+        int peerCipherType = NanCipherSuiteType.SHARED_KEY_128_MASK;
+        NanIdentityResolutionAttribute peerNira = new NanIdentityResolutionAttribute();
+        peerNira.nonce = new byte[16];
+        peerNira.tag = new byte[8];
+        NanPairingConfig peerPairingConfig = new NanPairingConfig();
+        peerPairingConfig.enablePairingSetup = true;
+
+        NanMatchInd event = new NanMatchInd();
+        event.discoverySessionId = discoverySessionId;
+        event.peerId = peerId;
+        event.addr = MAC_ADDRESS;
+        event.serviceSpecificInfo = new byte[0];
+
+        byte[] sdeaHeader = WifiAwareNativeApi.SDEA_HEADER;
+        byte[] originalSsi = SERVICE_SPECIFIC_INFO;
+        byte[] extendedSsi = new byte[sdeaHeader.length + originalSsi.length];
+        System.arraycopy(sdeaHeader, 0, extendedSsi, 0, sdeaHeader.length);
+        System.arraycopy(originalSsi, 0, extendedSsi, sdeaHeader.length, originalSsi.length);
+        event.extendedServiceSpecificInfo = extendedSsi;
+
+        event.matchFilter = MATCH_FILTER;
+        event.rangingIndicationType = rangingIndicationType;
+        event.rangingMeasurementInMm = rangingMeasurementInMm;
+        event.scid = SCID;
+        event.peerCipherType = peerCipherType;
+        event.peerNira = peerNira;
+        event.peerPairingConfig = peerPairingConfig;
+
+        mDut.eventMatch(event);
+
+        verify(mMockFrameworkCallback).eventMatch(
+                discoverySessionId,
+                peerId,
+                MAC_ADDRESS,
+                SERVICE_SPECIFIC_INFO,
+                MATCH_FILTER,
+                WifiNanIface.NanRangingIndication.fromAidl(rangingIndicationType),
+                rangingMeasurementInMm,
+                SCID,
+                Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_SK_128,
+                peerNira.nonce,
+                peerNira.tag,
+                new AwarePairingConfig(true, false, false, 0, 0),
+                null);
+    }
+
+    @Test
     public void testEventMatchExpired() throws Exception {
         byte discoverySessionId = 1;
         int peerId = 2;
@@ -274,6 +331,31 @@ public class AwareIfaceCallbackSupplicantImplTest extends WifiBaseTest {
     }
 
     @Test
+    public void testEventFollowupReceivedExtendedSsiWithSdeaHeader() throws Exception {
+        byte discoverySessionId = 1;
+        int peerId = 2;
+
+        NanFollowupReceivedInd event = new NanFollowupReceivedInd();
+        event.discoverySessionId = discoverySessionId;
+        event.peerId = peerId;
+        event.addr = MAC_ADDRESS;
+        event.serviceSpecificInfo = new byte[0];
+
+        byte[] sdeaHeader = WifiAwareNativeApi.SDEA_HEADER;
+        byte[] originalSsi = SERVICE_SPECIFIC_INFO;
+        byte[] extendedSsi = new byte[sdeaHeader.length + originalSsi.length];
+        System.arraycopy(sdeaHeader, 0, extendedSsi, 0, sdeaHeader.length);
+        System.arraycopy(originalSsi, 0, extendedSsi, sdeaHeader.length, originalSsi.length);
+        event.extendedServiceSpecificInfo = extendedSsi;
+
+        mDut.eventFollowupReceived(event);
+
+        verify(mMockFrameworkCallback).eventFollowupReceived(discoverySessionId, peerId,
+                MAC_ADDRESS,
+                SERVICE_SPECIFIC_INFO);
+    }
+
+    @Test
     public void testEventDataPathConfirm() throws Exception {
         int ndpInstanceId = 1;
         boolean dataPathSetupSuccess = true;
@@ -291,12 +373,13 @@ public class AwareIfaceCallbackSupplicantImplTest extends WifiBaseTest {
         mDut.eventDataPathConfirm(event);
 
         verify(mMockFrameworkCallback).eventDataPathConfirm(
-                WifiNanIface.NanStatusCode.SUCCESS,
-                ndpInstanceId,
-                dataPathSetupSuccess,
-                NDI_MAC_ADDR,
-                APP_INFO,
-                new ArrayList<>());
+                eq(WifiNanIface.NanStatusCode.SUCCESS),
+                eq(ndpInstanceId),
+                eq(dataPathSetupSuccess),
+                eq(NDI_MAC_ADDR),
+                eq(APP_INFO),
+                eq(new ArrayList<>()),
+                any(NDLSchedule.class));
     }
 
     @Test
@@ -328,12 +411,13 @@ public class AwareIfaceCallbackSupplicantImplTest extends WifiBaseTest {
         mDut.eventDataPathConfirm(event);
 
         verify(mMockFrameworkCallback).eventDataPathConfirm(
-                WifiNanIface.NanStatusCode.SUCCESS,
-                ndpInstanceId,
-                dataPathSetupSuccess,
-                NDI_MAC_ADDR,
-                APP_INFO,
-                expectedChannelInfo
+                eq(WifiNanIface.NanStatusCode.SUCCESS),
+                eq(ndpInstanceId),
+                eq(dataPathSetupSuccess),
+                eq(NDI_MAC_ADDR),
+                eq(APP_INFO),
+                eq(expectedChannelInfo),
+                any(NDLSchedule.class)
         );
     }
 
@@ -352,11 +436,12 @@ public class AwareIfaceCallbackSupplicantImplTest extends WifiBaseTest {
         mDut.eventDataPathRequest(event);
 
         verify(mMockFrameworkCallback).eventDataPathRequest(
-                discoverySessionId,
-                NDI_MAC_ADDR,
-                ndpInstanceId,
-                APP_INFO,
-                NDI_MAC_ADDR);
+                eq(discoverySessionId),
+                eq(NDI_MAC_ADDR),
+                eq(ndpInstanceId),
+                eq(APP_INFO),
+                eq(NDI_MAC_ADDR),
+                any(NDLSchedule.class));
     }
 
     @Test
@@ -389,6 +474,7 @@ public class AwareIfaceCallbackSupplicantImplTest extends WifiBaseTest {
         capabilities.supportsPairing = true;
         capabilities.supportsSuspension = true;
         capabilities.supportsPeriodicRanging = true;
+        capabilities.supportsRanging = true;
 
         mDut.notifyCapabilitiesResponse(id, status, capabilities);
 
@@ -413,6 +499,7 @@ public class AwareIfaceCallbackSupplicantImplTest extends WifiBaseTest {
         assertTrue(frameworkCapabilities.isNanPairingSupported);
         assertTrue(frameworkCapabilities.isSuspensionSupported);
         assertTrue(frameworkCapabilities.isPeriodicRangingSupported);
+        assertTrue(frameworkCapabilities.isRangingSupported);
     }
 
     @Test
@@ -692,6 +779,7 @@ public class AwareIfaceCallbackSupplicantImplTest extends WifiBaseTest {
         int peerId = 2;
         int bootstrappingInstanceId = 3;
         int requestBootstrappingMethod = 4;
+        byte[] ssi = new byte[] {0x11, 0x22, 0x33};
 
         NanBootstrappingRequestInd event = new NanBootstrappingRequestInd();
         event.discoverySessionId = discoverySessionId;
@@ -699,12 +787,58 @@ public class AwareIfaceCallbackSupplicantImplTest extends WifiBaseTest {
         event.peerDiscMacAddr = MAC_ADDRESS;
         event.bootstrappingInstanceId = bootstrappingInstanceId;
         event.requestBootstrappingMethod = requestBootstrappingMethod;
+        event.serviceSpecificInfo = ssi;
+
+        mDut.eventBootstrappingRequest(event);
+
+        verify(mMockFrameworkCallback).eventBootstrappingRequest(discoverySessionId,
+                peerId, MAC_ADDRESS, bootstrappingInstanceId,
+                requestBootstrappingMethod, ssi);
+    }
+
+    @Test
+    public void testEventBootstrappingRequest_nullSsi() {
+        byte discoverySessionId = 1;
+        int peerId = 2;
+        int bootstrappingInstanceId = 3;
+        int requestBootstrappingMethod = 4;
+
+        NanBootstrappingRequestInd event = new NanBootstrappingRequestInd();
+        event.discoverySessionId = discoverySessionId;
+        event.peerId = peerId;
+        event.peerDiscMacAddr = MAC_ADDRESS;
+        event.bootstrappingInstanceId = bootstrappingInstanceId;
+        event.requestBootstrappingMethod = requestBootstrappingMethod;
+        event.serviceSpecificInfo = null;
 
         mDut.eventBootstrappingRequest(event);
 
         verify(mMockFrameworkCallback).eventBootstrappingRequest(discoverySessionId,
                 peerId, MAC_ADDRESS, bootstrappingInstanceId,
                 requestBootstrappingMethod, null);
+    }
+
+    @Test
+    public void testEventBootstrappingRequest_emptySsi() {
+        byte discoverySessionId = 1;
+        int peerId = 2;
+        int bootstrappingInstanceId = 3;
+        int requestBootstrappingMethod = 4;
+        byte[] emptySsi = new byte[0];
+
+        NanBootstrappingRequestInd event = new NanBootstrappingRequestInd();
+        event.discoverySessionId = discoverySessionId;
+        event.peerId = peerId;
+        event.peerDiscMacAddr = MAC_ADDRESS;
+        event.bootstrappingInstanceId = bootstrappingInstanceId;
+        event.requestBootstrappingMethod = requestBootstrappingMethod;
+        event.serviceSpecificInfo = emptySsi;
+
+        mDut.eventBootstrappingRequest(event);
+
+        verify(mMockFrameworkCallback).eventBootstrappingRequest(discoverySessionId,
+                peerId, MAC_ADDRESS, bootstrappingInstanceId,
+                requestBootstrappingMethod, emptySsi);
     }
 
     @Test
@@ -923,5 +1057,76 @@ public class AwareIfaceCallbackSupplicantImplTest extends WifiBaseTest {
         PairingConfigManager.PairingSecurityAssociationInfo info = captor.getValue();
         assertEquals(NAN_PAIRING_AKM_SAE, info.mAkm);
         assertEquals(Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_256, info.mCipherSuite);
+    }
+
+    @Test
+    public void testNotifyRangingResults() throws Exception {
+        RttResult halResult = new RttResult();
+        halResult.addr = MAC_ADDRESS;
+        halResult.status = android.hardware.wifi.supplicant.RttResult.RttStatus.SUCCESS;
+        halResult.distanceMm = 1500;
+        halResult.distanceSdMm = 10;
+        halResult.rssi = 120; // 120 / -2 = -60 framework RSSI
+        halResult.numberPerBurstPeer = 8;
+        halResult.successNumber = 8;
+        halResult.timestampUs = 1234567890L;
+        halResult.type = RttType.TWO_SIDED_11MC;
+        halResult.lci = new android.hardware.wifi.supplicant.WifiInformationElement();
+        halResult.lci.data = new byte[0];
+        halResult.lcr = new android.hardware.wifi.supplicant.WifiInformationElement();
+        halResult.lcr.data = new byte[0];
+
+        RttResult[] halResults = new RttResult[]{halResult};
+        byte sessionId = 5;
+
+        mDut.notifyRangingResults(halResults, sessionId);
+
+        ArgumentCaptor<List<RangingResult>> captor =
+                ArgumentCaptor.forClass(List.class);
+        verify(mMockFrameworkCallback).notifyRangingResults(captor.capture(), eq(sessionId));
+
+        List<RangingResult> frameworkResults = captor.getValue();
+        assertEquals(1, frameworkResults.size());
+        RangingResult frameworkResult = frameworkResults.get(0);
+
+        assertEquals(MacAddress.fromBytes(MAC_ADDRESS), frameworkResult.getMacAddress());
+        assertEquals(RangingResult.STATUS_SUCCESS, frameworkResult.getStatus());
+        assertEquals(1500, frameworkResult.getDistanceMm());
+        assertEquals(10, frameworkResult.getDistanceStdDevMm());
+        assertEquals(-60, frameworkResult.getRssi());
+        assertEquals(8, frameworkResult.getNumAttemptedMeasurements());
+        assertEquals(8, frameworkResult.getNumSuccessfulMeasurements());
+        assertEquals(1234567, frameworkResult.getRangingTimestampMillis());
+        assertTrue(frameworkResult.is80211mcMeasurement());
+    }
+
+    @Test
+    public void testNotifyRangingResultsBusyTryLater() throws Exception {
+        RttResult halResult = new RttResult();
+        halResult.addr = MAC_ADDRESS;
+        halResult.status = android.hardware.wifi.supplicant.RttResult
+                .RttStatus.FAIL_BUSY_TRY_LATER;
+        halResult.lci = new android.hardware.wifi.supplicant.WifiInformationElement();
+        halResult.lci.data = new byte[0];
+        halResult.lcr = new android.hardware.wifi.supplicant.WifiInformationElement();
+        halResult.lcr.data = new byte[0];
+        halResult.retryAfterDuration = 2;
+
+        RttResult[] halResults = new RttResult[]{halResult};
+        byte sessionId = 5;
+
+        mDut.notifyRangingResults(halResults, sessionId);
+
+        ArgumentCaptor<List<RangingResult>> captor =
+                ArgumentCaptor.forClass(List.class);
+        verify(mMockFrameworkCallback).notifyRangingResults(captor.capture(), eq(sessionId));
+
+        List<RangingResult> frameworkResults = captor.getValue();
+        assertEquals(1, frameworkResults.size());
+        RangingResult frameworkResult = frameworkResults.get(0);
+
+        assertEquals(MacAddress.fromBytes(MAC_ADDRESS), frameworkResult.getMacAddress());
+        assertEquals(RangingResult.STATUS_BUSY_TRY_LATER, frameworkResult.getStatus());
+        assertEquals(256, frameworkResult.getRetryAfterDurationMillis());
     }
 }

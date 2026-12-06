@@ -20,6 +20,10 @@ import static android.system.OsConstants.EBUSY;
 import static android.system.OsConstants.ENODEV;
 import static android.system.OsConstants.ENOENT;
 
+import static com.android.server.wifi.nl80211.NetlinkConstants.ANDROID_NL80211_SUBCMD_GET_STA_BEACON_CONFIG;
+import static com.android.server.wifi.nl80211.NetlinkConstants.ANDROID_NL80211_SUBCMD_SET_STA_BEACON_CONFIG;
+import static com.android.server.wifi.nl80211.NetlinkConstants.ANDROID_OUI;
+import static com.android.server.wifi.nl80211.NetlinkConstants.WIFI_STA_BEACON_CONFIG_ATTR_MISS_TIMEOUT_SEC;
 import static com.android.server.wifi.nl80211.NetlinkConstants.NL80211_ATTR_BSS;
 import static com.android.server.wifi.nl80211.NetlinkConstants.NL80211_ATTR_EXT_FEATURES;
 import static com.android.server.wifi.nl80211.NetlinkConstants.NL80211_ATTR_FEATURE_FLAGS;
@@ -515,6 +519,7 @@ public class Nl80211UtilsTest {
                 .setSupportsHighAccuracyOneShotScan(false)
                 .setSupportsTxMgmtFrameMcs(false)
                 .setSupportsExtSchedScanRelativeRssi(false)
+                .setSupportsGetChipStats(false)
                 .build();
         assertFalse(features.supportsRandomMacOneShotScan);
         assertFalse(features.supportsRandomMacSchedScan);
@@ -523,6 +528,7 @@ public class Nl80211UtilsTest {
         assertFalse(features.supportsHighAccuracyOneShotScan);
         assertFalse(features.supportsTxMgmtFrameMcs);
         assertFalse(features.supportsExtSchedScanRelativeRssi);
+        assertFalse(features.supportsGetChipStats);
     }
 
     @Test
@@ -535,6 +541,7 @@ public class Nl80211UtilsTest {
                 .setSupportsHighAccuracyOneShotScan(true)
                 .setSupportsTxMgmtFrameMcs(true)
                 .setSupportsExtSchedScanRelativeRssi(true)
+                .setSupportsGetChipStats(true)
                 .build();
         assertTrue(features.supportsRandomMacOneShotScan);
         assertTrue(features.supportsRandomMacSchedScan);
@@ -543,6 +550,7 @@ public class Nl80211UtilsTest {
         assertTrue(features.supportsHighAccuracyOneShotScan);
         assertTrue(features.supportsTxMgmtFrameMcs);
         assertTrue(features.supportsExtSchedScanRelativeRssi);
+        assertTrue(features.supportsGetChipStats);
     }
 
     @Test
@@ -555,6 +563,7 @@ public class Nl80211UtilsTest {
                 .setSupportsHighAccuracyOneShotScan(true)
                 .setSupportsTxMgmtFrameMcs(false)
                 .setSupportsExtSchedScanRelativeRssi(true)
+                .setSupportsGetChipStats(true)
                 .build();
         assertTrue(features.supportsRandomMacOneShotScan);
         assertFalse(features.supportsRandomMacSchedScan);
@@ -563,6 +572,47 @@ public class Nl80211UtilsTest {
         assertTrue(features.supportsHighAccuracyOneShotScan);
         assertFalse(features.supportsTxMgmtFrameMcs);
         assertTrue(features.supportsExtSchedScanRelativeRssi);
+        assertTrue(features.supportsGetChipStats);
+    }
+
+    @Test
+    public void testParseWiphyFeatures_bitmasksCorrectlyEvaluated() {
+        // Case 1: Standard feature flags are 0 (no features supported)
+        GenericNetlinkMsg msg = createBasicWiphyInfoMsg();
+        msg.attributes.remove(NL80211_ATTR_FEATURE_FLAGS);
+        msg.addAttribute(new StructNlAttr(NL80211_ATTR_FEATURE_FLAGS, 0));
+        msg.addAttribute(createWiphyBandsAttribute());
+
+        Nl80211Utils.WiphyInfo info = mNl80211Utils.parseWiphyInfo(List.of(msg));
+        assertNotNull(info);
+        assertFalse(info.wiphyFeatures.supportsRandomMacOneShotScan);
+        assertFalse(info.wiphyFeatures.supportsRandomMacSchedScan);
+
+        // Case 2: Bit indexes passed directly as integers (regression checks)
+        // Previously, performing `featureFlags & 29` or `featureFlags & 30` would evaluate to true.
+        // With our fix, it must evaluate to false since the masks are `1 << 29` and `1 << 30`.
+        GenericNetlinkMsg msg2 = createBasicWiphyInfoMsg();
+        msg2.attributes.remove(NL80211_ATTR_FEATURE_FLAGS);
+        msg2.addAttribute(new StructNlAttr(NL80211_ATTR_FEATURE_FLAGS, 30));
+        msg2.addAttribute(createWiphyBandsAttribute());
+
+        Nl80211Utils.WiphyInfo info2 = mNl80211Utils.parseWiphyInfo(List.of(msg2));
+        assertNotNull(info2);
+        assertFalse(info2.wiphyFeatures.supportsRandomMacOneShotScan);
+        assertFalse(info2.wiphyFeatures.supportsRandomMacSchedScan);
+
+        // Case 3: Correct shifted bitmasks set (e.g. 1 << 29 and 1 << 30)
+        GenericNetlinkMsg msg3 = createBasicWiphyInfoMsg();
+        msg3.attributes.remove(NL80211_ATTR_FEATURE_FLAGS);
+        int featuresFlag = NetlinkConstants.NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR
+                | NetlinkConstants.NL80211_FEATURE_SCHED_SCAN_RANDOM_MAC_ADDR;
+        msg3.addAttribute(new StructNlAttr(NL80211_ATTR_FEATURE_FLAGS, featuresFlag));
+        msg3.addAttribute(createWiphyBandsAttribute());
+
+        Nl80211Utils.WiphyInfo info3 = mNl80211Utils.parseWiphyInfo(List.of(msg3));
+        assertNotNull(info3);
+        assertTrue(info3.wiphyFeatures.supportsRandomMacOneShotScan);
+        assertTrue(info3.wiphyFeatures.supportsRandomMacSchedScan);
     }
 
     @Test
@@ -655,6 +705,52 @@ public class Nl80211UtilsTest {
         msg.addAttribute(new StructNlAttr(NL80211_ATTR_MAX_NUM_SCHED_SCAN_SSIDS, (byte) 16));
         msg.addAttribute(new StructNlAttr(NL80211_ATTR_MAX_MATCH_SETS, (byte) 8));
         assertNull(mNl80211Utils.parseWiphyInfo(List.of(msg)));
+    }
+
+    @Test
+    public void testParseWiphyInfo_withVendorData_supportsGetChipStats() {
+        GenericNetlinkMsg msg = createBasicWiphyInfoMsg();
+        msg.addAttribute(createWiphyBandsAttribute());
+
+        // Create vendor data attribute indicating support for GET_PWRSTATS
+        ByteBuffer vendorDataPayload = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
+        vendorDataPayload.putInt(NetlinkConstants.ANDROID_OUI);
+        vendorDataPayload.putInt(NetlinkConstants.ANDROID_NL80211_SUBCMD_GET_PWRSTATS);
+
+        StructNlAttr nestedVendorAttr = new StructNlAttr((short) 1, vendorDataPayload.array());
+        ByteBuffer nestedPayload = ByteBuffer.allocate(nestedVendorAttr.getAlignedLength());
+        nestedVendorAttr.pack(nestedPayload);
+
+        msg.addAttribute(new StructNlAttr(NetlinkConstants.NL80211_ATTR_VENDOR_DATA,
+                nestedPayload.array()));
+
+        Nl80211Utils.WiphyInfo info = mNl80211Utils.parseWiphyInfo(List.of(msg));
+
+        assertNotNull(info);
+        assertTrue(info.wiphyFeatures.supportsGetChipStats);
+    }
+
+    @Test
+    public void testParseWiphyInfo_withVendorData_doesNotSupportGetChipStats() {
+        GenericNetlinkMsg msg = createBasicWiphyInfoMsg();
+        msg.addAttribute(createWiphyBandsAttribute());
+
+        // Create vendor data attribute with a different subcmd
+        ByteBuffer vendorDataPayload = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
+        vendorDataPayload.putInt(NetlinkConstants.ANDROID_OUI);
+        vendorDataPayload.putInt(0); // Not GET_PWRSTATS
+
+        StructNlAttr nestedVendorAttr = new StructNlAttr((short) 1, vendorDataPayload.array());
+        ByteBuffer nestedPayload = ByteBuffer.allocate(nestedVendorAttr.getAlignedLength());
+        nestedVendorAttr.pack(nestedPayload);
+
+        msg.addAttribute(new StructNlAttr(NetlinkConstants.NL80211_ATTR_VENDOR_DATA,
+                nestedPayload.array()));
+
+        Nl80211Utils.WiphyInfo info = mNl80211Utils.parseWiphyInfo(List.of(msg));
+
+        assertNotNull(info);
+        assertFalse(info.wiphyFeatures.supportsGetChipStats);
     }
 
     @Test
@@ -1513,9 +1609,6 @@ public class Nl80211UtilsTest {
         when(mNl80211Proxy.sendMessageAndReceiveResponse(any(GenericNetlinkMsg.class)))
                 .thenReturn(new Nl80211Response(statsResponse));
 
-        // Mock getInterfaceInfo
-        Nl80211Utils.InterfaceInfo mockInfo = new Nl80211Utils.InterfaceInfo(
-                TEST_IF_INDEX, 0, TEST_IF_NAME, new byte[6]);
         GenericNetlinkMsg interfaceResponse = new GenericNetlinkMsg(
                 NL80211_CMD_NEW_INTERFACE, (short) 0, (short) 0, 0);
         interfaceResponse.addAttribute(new StructNlAttr(NL80211_ATTR_WIPHY, TEST_WIPHY_INDEX));
@@ -1535,12 +1628,15 @@ public class Nl80211UtilsTest {
     public void testWiphyFeaturesEquals() {
         Nl80211Utils.WiphyFeatures features1 = new Nl80211Utils.WiphyFeatures.Builder()
                 .setSupportsRandomMacOneShotScan(true)
+                .setSupportsGetChipStats(true)
                 .build();
         Nl80211Utils.WiphyFeatures features2 = new Nl80211Utils.WiphyFeatures.Builder()
                 .setSupportsRandomMacOneShotScan(true)
+                .setSupportsGetChipStats(true)
                 .build();
         Nl80211Utils.WiphyFeatures features3 = new Nl80211Utils.WiphyFeatures.Builder()
                 .setSupportsRandomMacOneShotScan(false)
+                .setSupportsGetChipStats(false)
                 .build();
 
         assertEquals(features1, features2);
@@ -1886,5 +1982,112 @@ public class Nl80211UtilsTest {
 
         assertEquals(info1, info2);
         assertEquals(info1.hashCode(), info2.hashCode());
+    }
+
+    @Test
+    public void testSetBeaconMissTimeoutSecondsSuccess() {
+        GenericNetlinkMsg vendorMsg = new GenericNetlinkMsg(
+                NetlinkConstants.NL80211_CMD_VENDOR, (short) 0, (short) 0, 0);
+        when(mNl80211Proxy.createVendorRequest(anyInt(), anyInt(), anyInt(), any()))
+                .thenReturn(vendorMsg);
+        when(mNl80211Proxy.sendMessageAndReceiveResponse(any(GenericNetlinkMsg.class)))
+                .thenReturn(new Nl80211Response(0));
+
+        assertTrue(mNl80211Utils.setBeaconMissTimeoutSeconds(TEST_IF_INDEX, 6));
+
+        ArgumentCaptor<StructNlAttr> vendorDataCaptor = ArgumentCaptor.forClass(StructNlAttr.class);
+        verify(mNl80211Proxy).createVendorRequest(
+                eq(TEST_IF_INDEX),
+                eq(NetlinkConstants.ANDROID_OUI),
+                eq(NetlinkConstants.ANDROID_NL80211_SUBCMD_SET_STA_BEACON_CONFIG),
+                vendorDataCaptor.capture());
+        StructNlAttr vendorDataAttr = vendorDataCaptor.getValue();
+        assertNotNull(vendorDataAttr);
+        assertEquals((short) (NetlinkConstants.NL80211_ATTR_VENDOR_DATA
+                                | StructNlAttr.NLA_F_NESTED),
+                vendorDataAttr.nla_type);
+        Map<Short, StructNlAttr> nestedAttrs =
+                GenericNetlinkMsg.getInnerNestedAttributes(vendorDataAttr);
+        assertNotNull(nestedAttrs);
+        StructNlAttr thresholdAttr = nestedAttrs.get(
+                NetlinkConstants.WIFI_STA_BEACON_CONFIG_ATTR_MISS_TIMEOUT_SEC);
+        assertNotNull(thresholdAttr);
+        assertEquals(6, (int) thresholdAttr.getValueAsInteger());
+    }
+
+    @Test
+    public void testGetBeaconMissTimeoutSecondsSuccess() {
+        StructNlAttr thresholdAttr = new StructNlAttr(
+                NetlinkConstants.WIFI_STA_BEACON_CONFIG_ATTR_MISS_TIMEOUT_SEC, 6);
+        ByteBuffer nestedPayload = ByteBuffer.allocate(thresholdAttr.getAlignedLength());
+        thresholdAttr.pack(nestedPayload);
+        StructNlAttr vendorDataAttr = new StructNlAttr(
+                NetlinkConstants.NL80211_ATTR_VENDOR_DATA, nestedPayload.array());
+
+        GenericNetlinkMsg vendorResponseMsg = new GenericNetlinkMsg(
+                NetlinkConstants.NL80211_CMD_VENDOR, (short) 0, (short) 0, 0);
+        vendorResponseMsg.addAttribute(vendorDataAttr);
+
+        GenericNetlinkMsg vendorRequest = new GenericNetlinkMsg(
+                NetlinkConstants.NL80211_CMD_VENDOR, (short) 0, (short) 0, 0);
+        when(mNl80211Proxy.createVendorRequest(anyInt(), anyInt(), anyInt()))
+                .thenReturn(vendorRequest);
+        when(mNl80211Proxy.sendMessageAndReceiveResponse(any(GenericNetlinkMsg.class)))
+                .thenReturn(new Nl80211Response(vendorResponseMsg));
+
+        assertEquals(6, mNl80211Utils.getBeaconMissTimeoutSeconds(TEST_IF_INDEX));
+        verify(mNl80211Proxy).createVendorRequest(
+                eq(TEST_IF_INDEX),
+                eq(NetlinkConstants.ANDROID_OUI),
+                eq(NetlinkConstants.ANDROID_NL80211_SUBCMD_GET_STA_BEACON_CONFIG));
+    }
+
+    @Test
+    public void testSetBeaconMissTimeoutSecondsFailure_nullVendorRequest() {
+        when(mNl80211Proxy.createVendorRequest(anyInt(), anyInt(), anyInt(), any()))
+                .thenReturn(null);
+        assertFalse(mNl80211Utils.setBeaconMissTimeoutSeconds(TEST_IF_INDEX, 6));
+    }
+
+    @Test
+    public void testSetBeaconMissTimeoutSecondsFailure_nullResponse() {
+        GenericNetlinkMsg vendorMsg = new GenericNetlinkMsg(
+                NetlinkConstants.NL80211_CMD_VENDOR, (short) 0, (short) 0, 0);
+        when(mNl80211Proxy.createVendorRequest(anyInt(), anyInt(), anyInt(), any()))
+                .thenReturn(vendorMsg);
+        when(mNl80211Proxy.sendMessageAndReceiveResponse(any(GenericNetlinkMsg.class)))
+                .thenReturn(null);
+        assertFalse(mNl80211Utils.setBeaconMissTimeoutSeconds(TEST_IF_INDEX, 6));
+    }
+
+    @Test
+    public void testGetBeaconMissTimeoutSecondsFailure_nullVendorRequest() {
+        when(mNl80211Proxy.createVendorRequest(anyInt(), anyInt(), anyInt()))
+                .thenReturn(null);
+        assertEquals(-1, mNl80211Utils.getBeaconMissTimeoutSeconds(TEST_IF_INDEX));
+    }
+
+    @Test
+    public void testGetBeaconMissTimeoutSecondsFailure_nullResponse() {
+        GenericNetlinkMsg vendorRequest = new GenericNetlinkMsg(
+                NetlinkConstants.NL80211_CMD_VENDOR, (short) 0, (short) 0, 0);
+        when(mNl80211Proxy.createVendorRequest(anyInt(), anyInt(), anyInt()))
+                .thenReturn(vendorRequest);
+        when(mNl80211Proxy.sendMessageAndReceiveResponse(any(GenericNetlinkMsg.class)))
+                .thenReturn(null);
+        assertEquals(-1, mNl80211Utils.getBeaconMissTimeoutSeconds(TEST_IF_INDEX));
+    }
+
+    @Test
+    public void testGetBeaconMissTimeoutSecondsFailure_missingVendorData() {
+        GenericNetlinkMsg vendorResponseMsg = new GenericNetlinkMsg(
+                NetlinkConstants.NL80211_CMD_VENDOR, (short) 0, (short) 0, 0);
+        GenericNetlinkMsg vendorRequest = new GenericNetlinkMsg(
+                NetlinkConstants.NL80211_CMD_VENDOR, (short) 0, (short) 0, 0);
+        when(mNl80211Proxy.createVendorRequest(anyInt(), anyInt(), anyInt()))
+                .thenReturn(vendorRequest);
+        when(mNl80211Proxy.sendMessageAndReceiveResponse(any(GenericNetlinkMsg.class)))
+                .thenReturn(new Nl80211Response(vendorResponseMsg));
+        assertEquals(-1, mNl80211Utils.getBeaconMissTimeoutSeconds(TEST_IF_INDEX));
     }
 }

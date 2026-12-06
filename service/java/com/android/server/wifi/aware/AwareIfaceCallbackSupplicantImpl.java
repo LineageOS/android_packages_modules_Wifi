@@ -26,10 +26,15 @@ import static com.android.server.wifi.aware.WifiAwareStateManager.NAN_PAIRING_RE
 
 import android.annotation.NonNull;
 import android.annotation.RequiresNoPermission;
+import android.annotation.SuppressLint;
+import android.hardware.wifi.supplicant.RttResult;
+import android.hardware.wifi.supplicant.RttType;
 import android.net.MacAddress;
 import android.net.wifi.aware.AwarePairingConfig;
 import android.net.wifi.aware.Characteristics;
 import android.net.wifi.aware.WifiAwareChannelInfo;
+import android.net.wifi.rtt.RangingResult;
+import android.net.wifi.rtt.ResponderLocation;
 import android.net.wifi.util.HexEncoding;
 import android.os.RemoteException;
 import android.system.wifi.mainline_supplicant.ISupplicantNanIfaceEventCallback;
@@ -59,6 +64,8 @@ import android.util.Log;
 
 import com.android.server.wifi.hal.WifiNanIface;
 import com.android.server.wifi.hal.WifiRttControllerAidlImpl;
+import com.android.server.wifi.rtt.SupplicantWifiRttController;
+import com.android.server.wifi.rtt.SupplicantWifiRttControllerAidlImpl;
 import com.android.server.wifi.util.HalAidlUtil;
 
 import java.util.ArrayList;
@@ -113,7 +120,7 @@ public class AwareIfaceCallbackSupplicantImpl extends ISupplicantNanIfaceEventCa
         byte[] serviceSpecificInfo = event.serviceSpecificInfo;
         boolean isExtendedServiceSpecificInfo = false;
         if (serviceSpecificInfo == null || serviceSpecificInfo.length == 0) {
-            serviceSpecificInfo = event.extendedServiceSpecificInfo;
+            serviceSpecificInfo = removeSdeaHeaderIfExists(event.extendedServiceSpecificInfo);
             isExtendedServiceSpecificInfo = true;
         }
         if (mVerboseLoggingEnabled) {
@@ -220,7 +227,7 @@ public class AwareIfaceCallbackSupplicantImpl extends ISupplicantNanIfaceEventCa
         byte[] serviceSpecificInfo = event.serviceSpecificInfo;
         boolean isExtendedServiceSpecificInfo = false;
         if (serviceSpecificInfo == null || serviceSpecificInfo.length == 0) {
-            serviceSpecificInfo = event.extendedServiceSpecificInfo;
+            serviceSpecificInfo = removeSdeaHeaderIfExists(event.extendedServiceSpecificInfo);
             isExtendedServiceSpecificInfo = true;
         }
 
@@ -257,7 +264,7 @@ public class AwareIfaceCallbackSupplicantImpl extends ISupplicantNanIfaceEventCa
         mFrameworkCallback.eventDataPathConfirm(
                 WifiNanIface.NanStatusCode.fromAidl(event.status.status),
                 event.ndpInstanceId, event.dataPathSetupSuccess, event.peerNdiMacAddr,
-                event.appInfo, wifiAwareChannelInfos);
+                event.appInfo, wifiAwareChannelInfos, convertNanSchedule(event.peerSchedule));
     }
 
     @Override
@@ -268,7 +275,8 @@ public class AwareIfaceCallbackSupplicantImpl extends ISupplicantNanIfaceEventCa
                     + ", ndpInstanceId=" + event.ndpInstanceId);
         }
         mFrameworkCallback.eventDataPathRequest(event.discoverySessionId,
-                event.peerDiscMacAddr, event.ndpInstanceId, event.appInfo, event.ndiInitMac);
+                event.peerDiscMacAddr, event.ndpInstanceId, event.appInfo, event.ndiInitMac,
+                convertNanSchedule(event.peerSchedule));
     }
 
     @Override
@@ -332,7 +340,8 @@ public class AwareIfaceCallbackSupplicantImpl extends ISupplicantNanIfaceEventCa
             Log.v(TAG, "eventPeerScheduleUpdated: peerDiscMacAddr="
                     + MacAddress.fromBytes(peerDiscMacAddr));
         }
-        // TODO: pass the event information to upper layer
+        mFrameworkCallback.eventPeerScheduleUpdated(peerDiscMacAddr,
+                convertNanSchedule(schedules));
     }
 
     @Override
@@ -360,7 +369,8 @@ public class AwareIfaceCallbackSupplicantImpl extends ISupplicantNanIfaceEventCa
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "notifyScheduleUpdated: id=" + id + ", status=" + statusString(status));
         }
-        // TODO: pass the event information to upper layer
+        mFrameworkCallback.notifyScheduleUpdated((short) id,
+                WifiNanIface.NanStatusCode.fromAidl(status.status));
     }
 
     @Override
@@ -589,6 +599,21 @@ public class AwareIfaceCallbackSupplicantImpl extends ISupplicantNanIfaceEventCa
 
     @Override
     @RequiresNoPermission
+    public void notifyRangingResults(RttResult[] results, byte sessionId) throws RemoteException {
+        if (results == null) {
+            results = new RttResult[0];
+        }
+        if (mVerboseLoggingEnabled) {
+            int numResults = results.length;
+            Log.v(TAG, "notifyRangingResults: number of ranging results: " + numResults
+                    + ", session_id=" + sessionId);
+        }
+        List<RangingResult> rangingResults = convertToFrameworkRangingResults(results);
+        mFrameworkCallback.notifyRangingResults(rangingResults, sessionId);
+    }
+
+    @Override
+    @RequiresNoPermission
     public void eventBootstrappingRequest(@NonNull NanBootstrappingRequestInd event) {
         if (mVerboseLoggingEnabled) {
             Log.v(TAG, "eventBootstrappingRequest: discoverySessionId="
@@ -596,7 +621,7 @@ public class AwareIfaceCallbackSupplicantImpl extends ISupplicantNanIfaceEventCa
         }
         mFrameworkCallback.eventBootstrappingRequest(event.discoverySessionId,
                 event.peerId, event.peerDiscMacAddr, event.bootstrappingInstanceId,
-                event.requestBootstrappingMethod, null);
+                event.requestBootstrappingMethod, event.serviceSpecificInfo);
     }
 
     @Override
@@ -712,6 +737,7 @@ public class AwareIfaceCallbackSupplicantImpl extends ISupplicantNanIfaceEventCa
         frameworkCapabilities.isSetClusterIdSupported = true;
         frameworkCapabilities.isSuspensionSupported = capabilities.supportsSuspension;
         frameworkCapabilities.isPeriodicRangingSupported = capabilities.supportsPeriodicRanging;
+        frameworkCapabilities.isRangingSupported = capabilities.supportsRanging;
         frameworkCapabilities.maxSupportedRangingPktBandWidth = WifiRttControllerAidlImpl
                 .halToFrameworkChannelBandwidth(capabilities.maxSupportedBandwidth);
         frameworkCapabilities.maxSupportedRxChains =
@@ -779,5 +805,128 @@ public class AwareIfaceCallbackSupplicantImpl extends ISupplicantNanIfaceEventCa
         }
         Log.e(TAG, "unknown bootstrapping response code");
         return aidlCode;
+    }
+
+    private static NDLSchedule convertNanSchedule(NanSchedule[] schedules) {
+        NDLSchedule out = new NDLSchedule();
+        if (schedules == null || schedules.length == 0) {
+            out.mCommittedSchedules = new com.android.server.wifi.aware.ScheduleBitmap[0];
+            out.mPotentialSchedules = new com.android.server.wifi.aware.ScheduleBitmap[0];
+            return out;
+        }
+        List<com.android.server.wifi.aware.ScheduleBitmap> committedList = new ArrayList<>();
+        List<com.android.server.wifi.aware.ScheduleBitmap> potentialList = new ArrayList<>();
+        for (NanSchedule in : schedules) {
+            if (in == null) continue;
+            if (in.committedSchedule != null) {
+                for (android.system.wifi.mainline_supplicant.ScheduleBitmap c :
+                        in.committedSchedule) {
+                    if (c == null) continue;
+                    long val = 0;
+                    if (c.slotsBitmap != null) {
+                        try {
+                            val = Long.parseLong(c.slotsBitmap, 16);
+                        } catch (NumberFormatException e) {
+                            val = 0;
+                        }
+                    }
+                    committedList.add(new com.android.server.wifi.aware.ScheduleBitmap(
+                            val, c.isFrequencySet, c.channelFrequency, c.band, c.preference));
+                }
+            }
+            if (in.potentialSchedule != null) {
+                for (android.system.wifi.mainline_supplicant.ScheduleBitmap p :
+                        in.potentialSchedule) {
+                    if (p == null) continue;
+                    long val = 0;
+                    if (p.slotsBitmap != null) {
+                        try {
+                            val = Long.parseLong(p.slotsBitmap, 16);
+                        } catch (NumberFormatException e) {
+                            val = 0;
+                        }
+                    }
+                    potentialList.add(new com.android.server.wifi.aware.ScheduleBitmap(
+                            val, p.isFrequencySet, p.channelFrequency, p.band, p.preference));
+                }
+            }
+        }
+        out.mCommittedSchedules = committedList.toArray(
+                new com.android.server.wifi.aware.ScheduleBitmap[0]);
+        out.mPotentialSchedules = potentialList.toArray(
+                new com.android.server.wifi.aware.ScheduleBitmap[0]);
+        return out;
+    }
+
+    private byte[] removeSdeaHeaderIfExists(byte[] extendedServiceSpecificInfo) {
+        if (extendedServiceSpecificInfo == null) {
+            return null;
+        }
+        byte[] sdeaHeader = WifiAwareNativeApi.SDEA_HEADER;
+        if (extendedServiceSpecificInfo.length >= sdeaHeader.length) {
+            boolean hasHeader = true;
+            for (int i = 0; i < sdeaHeader.length; i++) {
+                if (extendedServiceSpecificInfo[i] != sdeaHeader[i]) {
+                    hasHeader = false;
+                    break;
+                }
+            }
+            if (hasHeader) {
+                return Arrays.copyOfRange(extendedServiceSpecificInfo, sdeaHeader.length,
+                        extendedServiceSpecificInfo.length);
+            }
+        }
+        return extendedServiceSpecificInfo;
+    }
+
+    @SuppressLint("NewApi")
+    private List<RangingResult> convertToFrameworkRangingResults(RttResult[] halResults) {
+        ArrayList<RangingResult> rangingResults = new ArrayList();
+        if (halResults == null) {
+            return rangingResults;
+        }
+        for (RttResult rttResult : halResults) {
+            if (rttResult == null) continue;
+            byte[] lci = rttResult.lci.data;
+            byte[] lcr = rttResult.lcr.data;
+            ResponderLocation responderLocation;
+            try {
+                responderLocation = new ResponderLocation(lci, lcr);
+                if (!responderLocation.isValid()) {
+                    responderLocation = null;
+                }
+            } catch (Exception e) {
+                responderLocation = null;
+                Log.e(TAG, "ResponderLocation: lci/lcr parser failed exception -- " + e);
+            }
+            if (rttResult.successNumber <= 1 && rttResult.distanceSdMm != 0) {
+                if (mVerboseLoggingEnabled) {
+                    Log.w(TAG, "postProcessResults: non-zero distance stdev with 0||1 num "
+                            + "samples!? result=" + rttResult);
+                }
+                rttResult.distanceSdMm = 0;
+            }
+            RangingResult.Builder resultBuilder = new RangingResult.Builder()
+                    .setStatus(SupplicantWifiRttControllerAidlImpl
+                            .halToFrameworkRttStatus(rttResult.status))
+                    .setMacAddress(MacAddress.fromBytes(rttResult.addr))
+                    .setDistanceMm(rttResult.distanceMm)
+                    .setDistanceStdDevMm(rttResult.distanceSdMm)
+                    .setRssi(rttResult.rssi / -2)
+                    .setNumAttemptedMeasurements(rttResult.numberPerBurstPeer)
+                    .setNumSuccessfulMeasurements(rttResult.successNumber)
+                    .setUnverifiedResponderLocation(responderLocation)
+                    .setRangingTimestampMillis(
+                            rttResult.timestampUs / SupplicantWifiRttController.CONVERSION_US_TO_MS)
+                    .set80211mcMeasurement(rttResult.type == RttType.TWO_SIDED_11MC);
+            if (rttResult.vendorData != null) {
+                resultBuilder.setVendorData(
+                        HalAidlUtil.halToFrameworkOuiKeyedDataList(rttResult.vendorData));
+            }
+            // rttResult.retryAfterDuration is in units of 128 milliseconds.
+            resultBuilder.setRetryAfterDurationMillis(rttResult.retryAfterDuration * 128);
+            rangingResults.add(resultBuilder.build());
+        }
+        return rangingResults;
     }
 }

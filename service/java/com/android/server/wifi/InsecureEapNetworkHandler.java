@@ -125,6 +125,7 @@ public class InsecureEapNetworkHandler {
     private LinkedList<X509Certificate> mServerCertChain = new LinkedList<>();
     private WifiDialogManager.DialogHandle mTofuAlertDialog = null;
     private boolean mIsCertNotificationReceiverRegistered = false;
+    private boolean mIsCertNotificationPosted = false;
     private String mServerCertHash = null;
     private boolean mUseTrustStore;
 
@@ -236,8 +237,9 @@ public class InsecureEapNetworkHandler {
                 config.enterpriseConfig.setCaPath(WifiConfigurationUtil.getSystemTrustStorePath());
             }
         }
-        mCurrentTofuConfig = config;
         mServerCertChain.clear();
+        clearInternalData();
+        mCurrentTofuConfig = config;
         dismissDialogAndNotification();
         registerCertificateNotificationReceiver();
 
@@ -247,6 +249,16 @@ public class InsecureEapNetworkHandler {
             clearNativeData();
             Log.d(TAG, "Remove native cached data and networks for TOFU.");
         }
+    }
+
+    /**
+     * Check if TOFU server certificate validation is currently pending user response.
+     *
+     * @return true if user approval dialog or notification is active, false otherwise.
+     */
+    public boolean isWaitingForUserApproval() {
+        return mCurrentTofuConfig != null
+                && (mTofuAlertDialog != null || mIsCertNotificationPosted);
     }
 
     /**
@@ -473,6 +485,7 @@ public class InsecureEapNetworkHandler {
                             android.R.color.system_notification_accent_color));
             mNotificationManager.notify(SystemMessage.NOTE_SERVER_CA_CERTIFICATE,
                     builder.build());
+            mIsCertNotificationPosted = true;
         }
     }
 
@@ -957,10 +970,12 @@ public class InsecureEapNetworkHandler {
             builder.addAction(rejectAction).addAction(acceptAction);
         }
         mNotificationManager.notify(SystemMessage.NOTE_SERVER_CA_CERTIFICATE, builder.build());
+        mIsCertNotificationPosted = true;
     }
 
     private void dismissDialogAndNotification() {
         mNotificationManager.cancel(SystemMessage.NOTE_SERVER_CA_CERTIFICATE);
+        mIsCertNotificationPosted = false;
         if (mTofuAlertDialog != null) {
             mTofuAlertDialog.dismissDialog();
             mTofuAlertDialog = null;
@@ -976,6 +991,7 @@ public class InsecureEapNetworkHandler {
         mCurrentTofuConfig = null;
         mServerCertHash = null;
         mUseTrustStore = false;
+        mIsCertNotificationPosted = false;
     }
 
     private void clearNativeData() {

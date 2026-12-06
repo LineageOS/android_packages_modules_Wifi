@@ -49,6 +49,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import android.content.pm.PackageManager;
 import android.net.ConnectivityDiagnosticsManager;
 import android.net.ConnectivityManager;
 import android.net.MacAddress;
@@ -137,6 +138,7 @@ public class WifiShellCommandTest extends WifiBaseTest {
     @Mock WifiScanner mWifiScanner;
     @Mock Nl80211Native mNl80211Native;
     @Mock WifiResourceCache mWifiResourceCache;
+    @Mock PackageManager mPackageManager;
     WifiShellCommand mWifiShellCommand;
     TestLooper mLooper;
 
@@ -179,9 +181,12 @@ public class WifiShellCommandTest extends WifiBaseTest {
         when(mDialogBuilder.setPositiveButtonText(any())).thenReturn(mDialogBuilder);
         when(mDialogBuilder.setNegativeButtonText(any())).thenReturn(mDialogBuilder);
         when(mDialogBuilder.setNeutralButtonText(any())).thenReturn(mDialogBuilder);
+        when(mDialogBuilder.setPositiveButtonId(any())).thenReturn(mDialogBuilder);
         when(mDialogBuilder.setCallback(any(), any())).thenReturn(mDialogBuilder);
         when(mContext.getSystemService(WifiScanner.class)).thenReturn(mWifiScanner);
         when(mContext.getResourceCache()).thenReturn(mWifiResourceCache);
+        when(mContext.getPackageManager()).thenReturn(mPackageManager);
+        when(mPackageManager.hasSystemFeature(anyString())).thenReturn(true);
         when(mScanRequestProxy.getScanResults()).thenReturn(new ArrayList<>());
 
         mWifiShellCommand = new WifiShellCommand(mWifiInjector, mWifiService, mContext,
@@ -1326,6 +1331,7 @@ public class WifiShellCommandTest extends WifiBaseTest {
         final String positive = "positive";
         final String negative = "negative";
         final String neutral = "neutral";
+        final String positiveId = "positive_id";
 
         mWifiShellCommand.exec(
                 new Binder(), new FileDescriptor(), new FileDescriptor(), new FileDescriptor(),
@@ -1337,6 +1343,7 @@ public class WifiShellCommandTest extends WifiBaseTest {
                         "-y", positive,
                         "-n", negative,
                         "-x", neutral,
+                        "-b", positiveId,
                         "-c", "0"
                 });
         verify(mWifiDialogManager).createSimpleDialogBuilder();
@@ -1346,6 +1353,7 @@ public class WifiShellCommandTest extends WifiBaseTest {
         verify(mDialogBuilder).setPositiveButtonText(positive);
         verify(mDialogBuilder).setNegativeButtonText(negative);
         verify(mDialogBuilder).setNeutralButtonText(neutral);
+        verify(mDialogBuilder).setPositiveButtonId(positiveId);
         verify(mDialogBuilder).build();
         verify(mDialogHandle).launchDialog();
     }
@@ -1957,5 +1965,82 @@ public class WifiShellCommandTest extends WifiBaseTest {
                 new Binder(), new FileDescriptor(), new FileDescriptor(), new FileDescriptor(),
                 new String[]{"get-power-stats"}));
         verify(powerStatsManager).getPowerStatsForMetrics();
+    }
+
+    @Test
+    public void testSetMobilityDetectionNotificationEnabled() throws Exception {
+        BinderUtil.setUid(Process.ROOT_UID);
+        assertEquals(0, mWifiShellCommand.exec(
+                new Binder(), new FileDescriptor(), new FileDescriptor(), new FileDescriptor(),
+                new String[]{"set-mobility-detection-notification-enabled", "enabled"}));
+        verify(mWifiService).setMobilityDetectionNotificationEnabled(true);
+
+        assertEquals(0, mWifiShellCommand.exec(
+                new Binder(), new FileDescriptor(), new FileDescriptor(), new FileDescriptor(),
+                new String[]{"set-mobility-detection-notification-enabled", "disabled"}));
+        verify(mWifiService).setMobilityDetectionNotificationEnabled(false);
+    }
+
+    @Test
+    public void testAddNetworkManaged() {
+        mWifiShellCommand.exec(
+                new android.os.Binder(), new java.io.FileDescriptor(), new java.io.FileDescriptor(),
+                new java.io.FileDescriptor(),
+                new String[]{"add-network", "012345", "open", "-M"});
+        verify(mWifiService).save(argThat(wifiConfiguration ->
+                (wifiConfiguration.isManaged())), any(), any());
+    }
+
+    @Test
+    public void testSetBeaconMissTimeoutSeconds_success() {
+        BinderUtil.setUid(Process.ROOT_UID);
+        final String ifaceName = "wlan0";
+        final int timeoutSeconds = 6;
+        when(mWifiNative.setBeaconMissTimeoutSeconds(eq(ifaceName), eq(timeoutSeconds)))
+                .thenReturn(true);
+
+        assertEquals(0, mWifiShellCommand.exec(
+                new Binder(), new FileDescriptor(), new FileDescriptor(), new FileDescriptor(),
+                new String[]{"set-bcn-miss-timeout", ifaceName, String.valueOf(timeoutSeconds)}));
+        verify(mWifiNative).setBeaconMissTimeoutSeconds(eq(ifaceName), eq(timeoutSeconds));
+    }
+
+    @Test
+    public void testSetBeaconMissTimeoutSeconds_failure() {
+        BinderUtil.setUid(Process.ROOT_UID);
+        final String ifaceName = "wlan0";
+        final int timeoutSeconds = 6;
+        when(mWifiNative.setBeaconMissTimeoutSeconds(eq(ifaceName), eq(timeoutSeconds)))
+                .thenReturn(false);
+
+        assertEquals(-1, mWifiShellCommand.exec(
+                new Binder(), new FileDescriptor(), new FileDescriptor(), new FileDescriptor(),
+                new String[]{"set-bcn-miss-timeout", ifaceName, String.valueOf(timeoutSeconds)}));
+        verify(mWifiNative).setBeaconMissTimeoutSeconds(eq(ifaceName), eq(timeoutSeconds));
+    }
+
+    @Test
+    public void testGetBeaconMissTimeoutSeconds_success() {
+        BinderUtil.setUid(Process.ROOT_UID);
+        final String ifaceName = "wlan0";
+        final int timeoutSeconds = 6;
+        when(mWifiNative.getBeaconMissTimeoutSeconds(eq(ifaceName))).thenReturn(timeoutSeconds);
+
+        assertEquals(0, mWifiShellCommand.exec(
+                new Binder(), new FileDescriptor(), new FileDescriptor(), new FileDescriptor(),
+                new String[]{"get-bcn-miss-timeout", ifaceName}));
+        verify(mWifiNative).getBeaconMissTimeoutSeconds(eq(ifaceName));
+    }
+
+    @Test
+    public void testGetBeaconMissTimeoutSeconds_failure() {
+        BinderUtil.setUid(Process.ROOT_UID);
+        final String ifaceName = "wlan0";
+        when(mWifiNative.getBeaconMissTimeoutSeconds(eq(ifaceName))).thenReturn(-1);
+
+        assertEquals(-1, mWifiShellCommand.exec(
+                new Binder(), new FileDescriptor(), new FileDescriptor(), new FileDescriptor(),
+                new String[]{"get-bcn-miss-timeout", ifaceName}));
+        verify(mWifiNative).getBeaconMissTimeoutSeconds(eq(ifaceName));
     }
 }

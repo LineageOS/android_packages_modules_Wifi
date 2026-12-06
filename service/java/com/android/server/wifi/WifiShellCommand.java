@@ -53,7 +53,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.hardware.display.DisplayManager;
+import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationManager;
 import android.net.ConnectivityDiagnosticsManager;
@@ -92,6 +92,22 @@ import android.net.wifi.WifiNetworkSpecifier;
 import android.net.wifi.WifiNetworkSuggestion;
 import android.net.wifi.WifiScanner;
 import android.net.wifi.WifiSsid;
+import android.net.wifi.rtt.ContinuousRangingResultCallback;
+import android.net.wifi.rtt.ProximityDetectionCharacteristics;
+import android.net.wifi.rtt.ProximityDetectionConfig;
+import android.net.wifi.rtt.RangingRequest;
+import android.net.wifi.rtt.RangingResult;
+import android.net.wifi.rtt.ResponderConfig;
+import android.net.wifi.usd.DiscoveryResult;
+import android.net.wifi.usd.PublishSession;
+import android.net.wifi.usd.PublishSessionCallback;
+import android.net.wifi.usd.SubscribeSession;
+import android.net.wifi.usd.SubscribeSessionCallback;
+import android.net.wifi.usd.UsdManager;
+import java.util.concurrent.ConcurrentHashMap;
+import android.net.wifi.rtt.WifiRttManager;
+import android.net.wifi.rtt.PasnConfig;
+import android.net.wifi.rtt.SecureRangingConfig;
 import android.net.wifi.aware.AttachCallback;
 import android.net.wifi.aware.AwarePairingConfig;
 import android.net.wifi.aware.DiscoverySession;
@@ -127,7 +143,6 @@ import android.util.Log;
 import android.util.Pair;
 import android.util.SparseArray;
 import android.util.SparseIntArray;
-import android.view.Display;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -234,6 +249,15 @@ public class WifiShellCommand extends BasicShellCommandHandler {
             "get-carrier-network-offload",
             "list-interface-names",
             "get-power-stats",
+            "get-pd-status",
+            "get-pd-capabilities",
+            "get-pd-device-name",
+            "get-pd-mac-address",
+            "pd-range-request",
+            "pd-range-cancel",
+            "usd-publish",
+            "usd-subscribe",
+            "usd-cancel",
     };
 
     private static final Map<String, Pair<NetworkRequest, ConnectivityManager.NetworkCallback>>
@@ -283,6 +307,126 @@ public class WifiShellCommand extends BasicShellCommandHandler {
                             + "hasConnectivity=" + hasConnectivity);
                 }
             };
+    @RequiresApi(37)
+    private static class ContinuousRangingResultCallbackHelper {
+        static final ContinuousRangingResultCallback sContinuousRangingResultCallback =
+                new ContinuousRangingResultCallback() {
+                    @Override
+                    public void onRangingResults(@NonNull List<RangingResult> results) {
+                        Log.i(TAG, "PD ranging results: " + results);
+                    }
+
+                    @Override
+                    public void onRangingFailure(int code) {
+                        Log.i(TAG, "PD ranging failed: " + code);
+                    }
+
+                    @Override
+                    public void onRangingStopped(int reason) {
+                        Log.i(TAG, "PD ranging stopped: " + reason);
+                    }
+                };
+    }
+
+
+    @RequiresApi(36)
+    private static class UsdPublishCallbackImpl extends PublishSessionCallback {
+        private final int mCmdId;
+        private final CountDownLatch mLatch;
+        private final int[] mAllocatedSessionId;
+        private PublishSession mSession;
+
+        UsdPublishCallbackImpl(int cmdId, CountDownLatch latch, int[] allocatedSessionId) {
+            mCmdId = cmdId;
+            mLatch = latch;
+            mAllocatedSessionId = allocatedSessionId;
+        }
+
+        @Override
+        public void onPublishStarted(@NonNull PublishSession session) {
+            mSession = session;
+            Log.i(TAG, "USD publish started: cmdId=" + mCmdId +
+                    ", sessionId=" + session.getSessionId());
+            sUsdPublishSessions.put(session.getSessionId(), session);
+            if (mAllocatedSessionId != null) {
+                mAllocatedSessionId[0] = session.getSessionId();
+            }
+            if (mLatch != null) {
+                mLatch.countDown();
+            }
+        }
+
+        @Override
+        public void onPublishFailed(int reason) {
+            Log.e(TAG, "USD publish failed: cmdId=" + mCmdId + ", reason=" + reason);
+            if (mLatch != null) {
+                mLatch.countDown();
+            }
+        }
+
+        @Override
+        public void onPublishReplied(@NonNull DiscoveryResult discoveryResult) {
+            Log.i(TAG, "USD publish replied: " + discoveryResult);
+        }
+
+        @Override
+        public void onSessionTerminated(int reason) {
+            Log.i(TAG, "USD publish session terminated: reason=" + reason);
+            if (mSession != null) {
+                sUsdPublishSessions.remove(mSession.getSessionId());
+            }
+        }
+    }
+
+    @RequiresApi(36)
+    private static class UsdSubscribeCallbackImpl extends SubscribeSessionCallback {
+        private final int mCmdId;
+        private final CountDownLatch mLatch;
+        private final int[] mAllocatedSessionId;
+        private SubscribeSession mSession;
+
+        UsdSubscribeCallbackImpl(int cmdId, CountDownLatch latch, int[] allocatedSessionId) {
+            mCmdId = cmdId;
+            mLatch = latch;
+            mAllocatedSessionId = allocatedSessionId;
+        }
+
+        @Override
+        public void onSubscribeStarted(@NonNull SubscribeSession session) {
+            mSession = session;
+            Log.i(TAG, "USD subscribe started: cmdId=" + mCmdId +
+                    ", sessionId=" + session.getSessionId());
+            sUsdSubscribeSessions.put(session.getSessionId(), session);
+            if (mAllocatedSessionId != null) {
+                mAllocatedSessionId[0] = session.getSessionId();
+            }
+            if (mLatch != null) {
+                mLatch.countDown();
+            }
+        }
+
+        @Override
+        public void onSubscribeFailed(int reason) {
+            Log.e(TAG, "USD subscribe failed: cmdId=" + mCmdId + ", reason=" + reason);
+            if (mLatch != null) {
+                mLatch.countDown();
+            }
+        }
+
+        @Override
+        public void onServiceDiscovered(@NonNull DiscoveryResult discoveryResult) {
+            Log.i(TAG, "USD service discovered: " + discoveryResult);
+        }
+
+        @Override
+        public void onSessionTerminated(int reason) {
+            Log.i(TAG, "USD subscribe session terminated: reason=" + reason);
+            if (mSession != null) {
+                sUsdSubscribeSessions.remove(mSession.getSessionId());
+            }
+        }
+    }
+
     private final ActiveModeWarden mActiveModeWarden;
     private final WifiGlobals mWifiGlobals;
     private final WifiLockManager mWifiLockManager;
@@ -324,6 +468,10 @@ public class WifiShellCommand extends BasicShellCommandHandler {
     private static WifiAwareSession sWifiAwareSession;
     private static PeerHandle sPeerHandle;
     private static DiscoverySession sDiscoverySession;
+    private static final Map<Integer, PublishSession> sUsdPublishSessions =
+            new ConcurrentHashMap<>();
+    private static final Map<Integer, SubscribeSession> sUsdSubscribeSessions =
+            new ConcurrentHashMap<>();
 
     private class SoftApCallbackProxy extends ISoftApCallback.Stub {
         private final PrintWriter mPrintWriter;
@@ -579,7 +727,10 @@ public class WifiShellCommand extends BasicShellCommandHandler {
         mDeviceConfig = wifiInjector.getDeviceConfigFacade();
         mAfcManager = wifiInjector.getAfcManager();
         mNl80211Native = wifiInjector.getNl80211Native();
-        mWifiAwareManager = context.getSystemService(WifiAwareManager.class);
+        mWifiAwareManager = context.getPackageManager().hasSystemFeature(
+                PackageManager.FEATURE_WIFI_AWARE)
+                ? context.getSystemService(WifiAwareManager.class)
+                : null;
     }
 
     private String getOpModeName(@WifiAvailableChannel.OpMode int mode) {
@@ -1074,7 +1225,7 @@ public class WifiShellCommand extends BasicShellCommandHandler {
                     return 0;
                 }
                 case "reload-resources": {
-                    mContext.resetResourceCache();
+                    mContext.resetResourceApk();
                     return 0;
                 }
                 case "force-country-code": {
@@ -1759,6 +1910,9 @@ public class WifiShellCommand extends BasicShellCommandHandler {
                             case "-x":
                                 dialogBuilder.setNeutralButtonText(getNextArgRequired());
                                 break;
+                            case "-b":
+                                dialogBuilder.setPositiveButtonId(getNextArgRequired());
+                                break;
                             case "-c":
                                 simpleTimeoutMs = Integer.parseInt(getNextArgRequired());
                                 break;
@@ -1895,7 +2049,6 @@ public class WifiShellCommand extends BasicShellCommandHandler {
                     }
                     return 0;
                 case "launch-dialog-p2p-invitation-sent": {
-                    int displayId = Display.DEFAULT_DISPLAY;
                     String deviceName = getNextArgRequired();
                     String cmdOption = getNextOption();
                     String displayPin = null;
@@ -1905,30 +2058,13 @@ public class WifiShellCommand extends BasicShellCommandHandler {
                             displayPin = getNextArgRequired();
                         } else if (cmdOption.equals("-m")) {
                             displayPassword = getNextArgRequired();
-                        } else if (cmdOption.equals("-i")) {
-                            String displayIdStr = getNextArgRequired();
-                            try {
-                                displayId = Integer.parseInt(displayIdStr);
-                            } catch (NumberFormatException e) {
-                                pw.println("Invalid <display-id> argument to "
-                                        + "'launch-dialog-p2p-invitation-sent' "
-                                        + "- must be an integer: "
-                                        + displayIdStr);
-                                return -1;
-                            }
-                            DisplayManager dm = mContext.getSystemService(DisplayManager.class);
-                            Display[] displays = dm.getDisplays();
-                            for (Display display : displays) {
-                                pw.println("Display: id=" + display.getDisplayId() + ", info="
-                                        + display.getDeviceProductInfo());
-                            }
                         } else {
                             pw.println("Ignoring unknown option " + cmdOption);
                         }
                         cmdOption = getNextOption();
                     }
                     mWifiDialogManager.createP2pInvitationSentDialog(deviceName, displayPin,
-                            displayPassword, displayId).launchDialog();
+                            displayPassword).launchDialog();
                     pw.println("Launched dialog.");
                     return 0;
                 }
@@ -1939,7 +2075,6 @@ public class WifiShellCommand extends BasicShellCommandHandler {
                     String displayPin = null;
                     String displayPassword = null;
                     String pinOption = getNextOption();
-                    int displayId = Display.DEFAULT_DISPLAY;
                     boolean p2pInvRecTimeoutSpecified = false;
                     int p2pInvRecTimeout = 0;
                     while (pinOption != null) {
@@ -1951,23 +2086,6 @@ public class WifiShellCommand extends BasicShellCommandHandler {
                             displayPin = getNextArgRequired();
                         } else if (pinOption.equals("-m")) {
                             displayPassword = getNextArgRequired();
-                        } else if (pinOption.equals("-i")) {
-                            String displayIdStr = getNextArgRequired();
-                            try {
-                                displayId = Integer.parseInt(displayIdStr);
-                            } catch (NumberFormatException e) {
-                                pw.println("Invalid <display-id> argument to "
-                                        + "'launch-dialog-p2p-invitation-received' "
-                                        + "- must be an integer: "
-                                        + displayIdStr);
-                                return -1;
-                            }
-                            DisplayManager dm = mContext.getSystemService(DisplayManager.class);
-                            Display[] displays = dm.getDisplays();
-                            for (Display display : displays) {
-                                pw.println("Display: id=" + display.getDisplayId() + ", info="
-                                        + display.getDeviceProductInfo());
-                            }
                         } else if (pinOption.equals("-c")) {
                             p2pInvRecTimeout = Integer.parseInt(getNextArgRequired());
                             p2pInvRecTimeoutSpecified = true;
@@ -1998,7 +2116,6 @@ public class WifiShellCommand extends BasicShellCommandHandler {
                                     displayPin,
                                     displayPassword,
                                     p2pInvRecTimeout,
-                                    displayId,
                                     callback,
                                     mWifiThreadRunner);
                     p2pInvitationReceivedDialogHandle.launchDialog();
@@ -3512,6 +3629,24 @@ public class WifiShellCommand extends BasicShellCommandHandler {
                     }
                     return 0;
                 }
+                case "set-bcn-miss-timeout": {
+                    String ifaceName = getNextArgRequired();
+                    int seconds = Integer.parseInt(getNextArgRequired());
+                    boolean success =
+                        mWifiNative.setBeaconMissTimeoutSeconds(ifaceName, seconds);
+                    pw.println("Set beacon miss timeout " + (success ? "succeeded" : "failed"));
+                    return success ? 0 : -1;
+                }
+                case "get-bcn-miss-timeout": {
+                    String ifaceName = getNextArgRequired();
+                    int seconds = mWifiNative.getBeaconMissTimeoutSeconds(ifaceName);
+                    if (seconds < 0) {
+                        pw.println("Failed to get beacon miss timeout");
+                        return -1;
+                    }
+                    pw.println(seconds);
+                    return 0;
+                }
                 case "get-power-stats":
                     WifiPowerStatsManager pwrManager = mWifiInjector.getWifiPowerStatsManager();
                     if (pwrManager == null) {
@@ -3519,23 +3654,521 @@ public class WifiShellCommand extends BasicShellCommandHandler {
                         return -1;
                     }
 
-                    if (pwrManager.isPowerStatsApiSupported()) {
-                        pw.println("Source: New Power Stats API");
-                    } else {
-                        pw.println("Source: Legacy Link Layer Stats");
-                    }
-
                     WifiChipStats stats = pwrManager.getPowerStatsForMetrics();
 
                     if (stats != null) {
                         pw.println("SUCCESS: Wi-Fi Power Stats:");
-                        pw.println(stats.toString());
+                        String sourceStr = "Unknown (" + stats.statsSource + ")";
+                        if (stats.statsSource == WifiChipStats.STATS_SOURCE_NEW_POWER_STATS) {
+                            sourceStr = "New Power Stats API";
+                        } else if (stats.statsSource == WifiChipStats.STATS_SOURCE_LEGACY) {
+                            sourceStr = "Legacy Link Layer Stats";
+                        }
+                        pw.println("Source: " + sourceStr);
+                        pw.println(stats.toVerboseString());
                     } else {
-                        pw.println("FAILURE: Could not retrieve stats."
-                                + "(Native layer returned null)");
+                        pw.println("FAILURE: Could not retrieve stats. "
+                                + "Wi-Fi might be OFF, or the native layer returned null.");
                         return -1;
                     }
                     return 0;
+                case "set-mobility-detection-notification-enabled":
+                    mWifiService.setMobilityDetectionNotificationEnabled(
+                            getNextArgRequiredTrueOrFalse("enabled", "disabled"));
+                    return 0;
+                case "get-pd-status": {
+                    WifiRttManager rttManager = mContext.getSystemService(WifiRttManager.class);
+                    if (rttManager != null) {
+                        pw.println("WifiRttManager availability: " + rttManager.isAvailable());
+                    } else {
+                        pw.println("WifiRttManager is not available.");
+                        return -1;
+                    }
+                    return 0;
+                }
+                case "get-pd-capabilities": {
+                    if (!SdkLevel.isAtLeastC()) {
+                        pw.println("This command requires API level 37.");
+                        return -1;
+                    }
+                    WifiRttManager rttManager = mContext.getSystemService(WifiRttManager.class);
+                    if (rttManager != null) {
+                        ProximityDetectionCharacteristics chars =
+                                rttManager.getProximityDetectionCharacteristics();
+                        pw.println("pd capabilities: " + chars);
+                    } else {
+                        pw.println("WifiRttManager is not available.");
+                        return -1;
+                    }
+                    return 0;
+                }
+                case "get-pd-device-name": {
+                    if (!SdkLevel.isAtLeastC()) {
+                        pw.println("This command requires API level 37.");
+                        return -1;
+                    }
+                    WifiRttManager rttManager = mContext.getSystemService(WifiRttManager.class);
+                    if (rttManager != null) {
+                        ProximityDetectionCharacteristics chars =
+                                rttManager.getProximityDetectionCharacteristics();
+                        if (chars != null) {
+                            pw.println("pd device name: " +
+                                   chars.getProximityDetectionDeviceName());
+                        } else {
+                            pw.println("ProximityDetectionCharacteristics is null.");
+                        }
+                    } else {
+                        pw.println("WifiRttManager is not available.");
+                        return -1;
+                    }
+                    return 0;
+                }
+                case "get-pd-mac-address": {
+                    if (!SdkLevel.isAtLeastC()) {
+                        pw.println("This command requires API level 37.");
+                        return -1;
+                    }
+                    WifiRttManager rttManager = mContext.getSystemService(WifiRttManager.class);
+                    if (rttManager != null) {
+                        pw.println("pd mac address: " +
+                                   rttManager.getProximityDetectionRandomizedMacAddress());
+                    } else {
+                        pw.println("WifiRttManager is not available.");
+                        return -1;
+                    }
+                    return 0;
+                }
+                case "pd-range-request": {
+                    if (!SdkLevel.isAtLeastC()) {
+                        pw.println("This command requires API level 37.");
+                        return -1;
+                    }
+                    WifiRttManager rttManager = mContext.getSystemService(WifiRttManager.class);
+                    if (rttManager == null) {
+                        pw.println("WifiRttManager is not available.");
+                        return -1;
+                    }
+                    MacAddress macAddress = null;
+                    int role = ProximityDetectionConfig.RANGING_SERVICE_ROLE_SEEKER;
+                    byte[] devIk = null;
+                    String password = null;
+                    byte[] pmk = null;
+                    int discoveryFreq = 5745;
+                    int interval = 1000;
+                    int burstSize = 2;
+                    int minTimeMicros = 40000;
+                    int maxTimeMicros = 15000000;
+
+                    String option = getNextOption();
+                    while (option != null) {
+                        switch (option) {
+                            case "-m" -> macAddress = MacAddress.fromString(getNextArgRequired());
+                            case "-r" -> {
+                                String roleStr = getNextArgRequired();
+                                if (roleStr.equals("seeker")) {
+                                    role = ProximityDetectionConfig.RANGING_SERVICE_ROLE_SEEKER;
+                                } else if (roleStr.equals("advertiser")) {
+                                    role = ProximityDetectionConfig.RANGING_SERVICE_ROLE_ADVERTISER;
+                                } else {
+                                    pw.println("Invalid role: " + roleStr);
+                                    return -1;
+                                }
+                            }
+                            case "-k" -> {
+                                try {
+                                    devIk = libcore.util.HexEncoding.decode(getNextArgRequired());
+                                } catch (IllegalArgumentException e) {
+                                    pw.println("Invalid hex string for DevIK.");
+                                    return -1;
+                                }
+                            }
+                            case "-p" -> password = getNextArgRequired();
+                            case "-K" -> {
+                                try {
+                                    pmk = libcore.util.HexEncoding.decode(getNextArgRequired());
+                                } catch (IllegalArgumentException e) {
+                                    pw.println("Invalid hex string for pmk.");
+                                    return -1;
+                                }
+                            }
+                            case "-f" -> discoveryFreq = Integer.parseInt(getNextArgRequired());
+                            case "-i" -> interval = Integer.parseInt(getNextArgRequired());
+                            case "-b" -> burstSize = Integer.parseInt(getNextArgRequired());
+                            case "-n" -> minTimeMicros = Integer.parseInt(getNextArgRequired());
+                            case "-x" -> maxTimeMicros = Integer.parseInt(getNextArgRequired());
+                            default -> pw.println("Ignoring unknown option " + option);
+                        }
+                        option = getNextOption();
+                    }
+
+                    if (macAddress == null) {
+                        pw.println("Error: Peer MAC address is required. Use -m <mac_address>");
+                        return -1;
+                    }
+
+                    PasnConfig.Builder pasnConfigBuilder;
+                    if (devIk != null) {
+                        if (password == null && pmk == null) {
+                            pw.println("Error: Either password or pmk must be "
+                                    + "provided when DevIK is specified.");
+                            return -1;
+                        }
+                        pasnConfigBuilder = new PasnConfig.Builder(PasnConfig.AKM_SAE,
+                                PasnConfig.CIPHER_GCMP_256)
+                                .setProximityDetectionSeekerDeviceIdentityKey(devIk);
+                        if (password != null) {
+                            pasnConfigBuilder.setPassword(password);
+                        } else {
+                            pasnConfigBuilder.setPmk(pmk);
+                        }
+                    } else {
+                        pasnConfigBuilder = new PasnConfig.Builder(PasnConfig.AKM_PASN,
+                                PasnConfig.CIPHER_GCMP_256);
+                    }
+
+                    PasnConfig pasnConfig = pasnConfigBuilder.build();
+                    SecureRangingConfig secureRangingConfig =
+                            new SecureRangingConfig.Builder(pasnConfig)
+                            .build();
+                    ProximityDetectionConfig pdConfig =
+                            new ProximityDetectionConfig.Builder(role)
+                            .setDiscoveryChannelFrequencyMhz(discoveryFreq)
+                            .setContinuousRangingIntervalMillis(interval)
+                            .build();
+                    ResponderConfig responderConfig = new ResponderConfig.Builder()
+                            .setMacAddress(macAddress)
+                            .setResponderType(ResponderConfig.RESPONDER_STA)
+                            .set80211azNtbSupported(true)
+                            .setPreamble(ScanResult.PREAMBLE_HE)
+                            .setSecureRangingConfig(secureRangingConfig)
+                            .setProximityDetectionConfig(pdConfig)
+                            .setNtbMinTimeBetweenMeasurementsMicros(minTimeMicros)
+                            .setNtbMaxTimeBetweenMeasurementsMicros(maxTimeMicros)
+                            .build();
+
+                    RangingRequest request = new RangingRequest.Builder()
+                            .addResponder(responderConfig)
+                            .setRttBurstSize(burstSize)
+                            .build();
+
+                    rttManager.startContinuousRanging(null,
+                            request, mContext.getMainExecutor(),
+                            ContinuousRangingResultCallbackHelper.sContinuousRangingResultCallback);
+                    pw.println("Started continuous ranging request with " + macAddress);
+                    return 0;
+                }
+                case "pd-range-cancel": {
+                    if (!SdkLevel.isAtLeastC()) {
+                        pw.println("This command requires API level 37.");
+                        return -1;
+                    }
+                    WifiRttManager rttManager = mContext.getSystemService(WifiRttManager.class);
+                    if (rttManager == null) {
+                        pw.println("WifiRttManager is not available.");
+                        return -1;
+                    }
+                    rttManager.stopContinuousRanging(null);
+                    pw.println("Stopped continuous ranging request.");
+                    return 0;
+                }
+                case "usd-publish": {
+                    if (!SdkLevel.isAtLeastB()) {
+                        pw.println("This command requires API level 36+ (Android B).");
+                        return -1;
+                    }
+                    String usdServiceName = null;
+                    int usdTtlSeconds = 3000;
+                    int usdServiceProtoType = 0; // Generic
+                    byte[] usdSsi = null;
+                    int[] usdFrequencies = null;
+                    boolean usdRangingEnabled = false;
+                    byte[] usdSelfDevIk = null;
+                    java.util.List<byte[]> usdPeerDevIks = null;
+
+                    String usdOption = getNextOption();
+                    while (usdOption != null) {
+                        switch (usdOption) {
+                            case "-s" -> usdServiceName = getNextArgRequired();
+                            case "-t" -> usdTtlSeconds = Integer.parseInt(getNextArgRequired());
+                            case "-p" -> usdServiceProtoType =
+                                    Integer.parseInt(getNextArgRequired());
+                            case "-i" -> usdSsi =
+                            getNextArgRequired().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            case "-f" -> {
+                                String[] freqStrings = getNextArgRequired().split(",");
+                                usdFrequencies = new int[freqStrings.length];
+                                for (int i = 0; i < freqStrings.length; i++) {
+                                    usdFrequencies[i] = Integer.parseInt(freqStrings[i]);
+                                }
+                            }
+                            case "-r" -> usdRangingEnabled = true;
+                            case "-k" -> {
+                                try {
+                                    usdSelfDevIk =
+                                        libcore.util.HexEncoding.decode(getNextArgRequired());
+                                } catch (IllegalArgumentException e) {
+                                    pw.println("Invalid hex string for self DevIK.");
+                                    return -1;
+                                }
+                            }
+                            case "-K" -> {
+                                try {
+                                    String[] hexKeys = getNextArgRequired().split(",");
+                                    java.util.List<byte[]> keysList = new java.util.ArrayList<>();
+                                    for (String hexKey : hexKeys) {
+                                        keysList.add(libcore.util.HexEncoding.decode(hexKey));
+                                    }
+                                    usdPeerDevIks = keysList;
+                                } catch (IllegalArgumentException e) {
+                                    pw.println("Invalid hex string in peer DevIKs list.");
+                                    return -1;
+                                }
+                            }
+                            default -> pw.println("Ignoring unknown option " + usdOption);
+                        }
+                        usdOption = getNextOption();
+                    }
+
+                    if (usdServiceName == null) {
+                        pw.println("Error: Service name is required. Use -s <service_name>");
+                        return -1;
+                    }
+
+                    android.net.wifi.usd.PublishConfig.Builder builder =
+                        new android.net.wifi.usd.PublishConfig.Builder(usdServiceName)
+                            .setTtlSeconds(usdTtlSeconds)
+                            .setServiceProtoType(usdServiceProtoType);
+                    if (usdSsi != null) {
+                        builder.setServiceSpecificInfo(usdSsi);
+                    }
+                    if (usdFrequencies != null) {
+                        builder.setOperatingFrequenciesMhz(usdFrequencies);
+                    }
+                    if (usdRangingEnabled) {
+                        if (!SdkLevel.isAtLeastC()) {
+                            pw.println("Proximity ranging requires API level 37+");
+                            return -1;
+                        }
+                        builder.setProximityRangingEnabled(true);
+                        builder.setPublishType(
+                                android.net.wifi.usd.PublishConfig.PUBLISH_TYPE_SOLICITED);
+                    }
+                    if (usdSelfDevIk != null) {
+                        if (!SdkLevel.isAtLeastC()) {
+                            pw.println("Proximity ranging DevIK requires API level 37+");
+                            return -1;
+                        }
+                        builder.setSelfDeviceIdentityKey(usdSelfDevIk);
+                    }
+                    if (usdPeerDevIks != null) {
+                        if (!SdkLevel.isAtLeastC()) {
+                            pw.println("Proximity ranging peer DevIKs require API level 37+");
+                            return -1;
+                        }
+                        builder.setPeerDeviceIdentityKeys(usdPeerDevIks);
+                    }
+
+                    UsdManager usdManager = mContext.getSystemService(UsdManager.class);
+                    if (usdManager == null) {
+                        pw.println("Failed to get UsdManager");
+                        return -1;
+                    }
+                    int cmdId = new java.util.Random().nextInt(10000);
+                    CountDownLatch latch = new CountDownLatch(1);
+                    int[] allocatedSessionId = new int[]{-1};
+                    try {
+                        usdManager.publish(builder.build(), mContext.getMainExecutor(),
+                                new UsdPublishCallbackImpl(cmdId, latch, allocatedSessionId));
+                        if (latch.await(5, TimeUnit.SECONDS)) {
+                            if (allocatedSessionId[0] != -1) {
+                                pw.println("SessionId: " + allocatedSessionId[0]);
+                                return 0;
+                            } else {
+                                pw.println("Failed to start publish (check logcat)");
+                                return -1;
+                            }
+                        } else {
+                            pw.println("Timeout waiting for publish to start");
+                            return -1;
+                        }
+                    } catch (Exception e) {
+                        pw.println("Failed to publish: " + e);
+                        return -1;
+                    }
+                }
+                case "usd-subscribe": {
+                    if (!SdkLevel.isAtLeastB()) {
+                        pw.println("This command requires API level 36+ (Android B).");
+                        return -1;
+                    }
+                    String usdServiceName = null;
+                    int usdTtlSeconds = 3000;
+                    int usdServiceProtoType = 0; // Generic
+                    byte[] usdSsi = null;
+                    int[] usdFrequencies = null;
+                    boolean usdRangingEnabled = false;
+                    byte[] usdSelfDevIk = null;
+                    java.util.List<byte[]> usdPeerDevIks = null;
+
+                    String usdOption = getNextOption();
+                    while (usdOption != null) {
+                        switch (usdOption) {
+                            case "-s" -> usdServiceName = getNextArgRequired();
+                            case "-t" -> usdTtlSeconds = Integer.parseInt(getNextArgRequired());
+                            case "-p" -> usdServiceProtoType =
+                                Integer.parseInt(getNextArgRequired());
+                            case "-i" -> usdSsi =
+                            getNextArgRequired().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            case "-f" -> {
+                                String[] freqStrings = getNextArgRequired().split(",");
+                                usdFrequencies = new int[freqStrings.length];
+                                for (int i = 0; i < freqStrings.length; i++) {
+                                    usdFrequencies[i] = Integer.parseInt(freqStrings[i]);
+                                }
+                            }
+                            case "-r" -> usdRangingEnabled = true;
+                            case "-k" -> {
+                                try {
+                                    usdSelfDevIk =
+                                        libcore.util.HexEncoding.decode(getNextArgRequired());
+                                } catch (IllegalArgumentException e) {
+                                    pw.println("Invalid hex string for self DevIK.");
+                                    return -1;
+                                }
+                            }
+                            case "-K" -> {
+                                try {
+                                    String[] hexKeys = getNextArgRequired().split(",");
+                                    java.util.List<byte[]> keysList = new java.util.ArrayList<>();
+                                    for (String hexKey : hexKeys) {
+                                        keysList.add(libcore.util.HexEncoding.decode(hexKey));
+                                    }
+                                    usdPeerDevIks = keysList;
+                                } catch (IllegalArgumentException e) {
+                                    pw.println("Invalid hex string in peer DevIKs list.");
+                                    return -1;
+                                }
+                            }
+                            default -> pw.println("Ignoring unknown option " + usdOption);
+                        }
+                        usdOption = getNextOption();
+                    }
+
+                    if (usdServiceName == null) {
+                        pw.println("Error: Service name is required. Use -s <service_name>");
+                        return -1;
+                    }
+
+                    android.net.wifi.usd.SubscribeConfig.Builder builder =
+                        new android.net.wifi.usd.SubscribeConfig.Builder(usdServiceName)
+                            .setTtlSeconds(usdTtlSeconds)
+                            .setServiceProtoType(usdServiceProtoType);
+                    if (usdSsi != null) {
+                        builder.setServiceSpecificInfo(usdSsi);
+                    }
+                    if (usdFrequencies != null) {
+                        builder.setOperatingFrequenciesMhz(usdFrequencies);
+                    }
+                    if (usdRangingEnabled) {
+                        if (!SdkLevel.isAtLeastC()) {
+                            pw.println("Proximity ranging requires API level 37+");
+                            return -1;
+                        }
+                        builder.setProximityRangingEnabled(true);
+                    }
+                    if (usdSelfDevIk != null) {
+                        if (!SdkLevel.isAtLeastC()) {
+                            pw.println("Proximity ranging DevIK requires API level 37+");
+                            return -1;
+                        }
+                        builder.setSelfDeviceIdentityKey(usdSelfDevIk);
+                    }
+                    if (usdPeerDevIks != null) {
+                        if (!SdkLevel.isAtLeastC()) {
+                            pw.println("Proximity ranging peer DevIKs require API level 37+");
+                            return -1;
+                        }
+                        builder.setPeerDeviceIdentityKeys(usdPeerDevIks);
+                    }
+
+                    UsdManager usdManager = mContext.getSystemService(UsdManager.class);
+                    if (usdManager == null) {
+                        pw.println("Failed to get UsdManager");
+                        return -1;
+                    }
+                    int cmdId = new java.util.Random().nextInt(10000);
+                    CountDownLatch latch = new CountDownLatch(1);
+                    int[] allocatedSessionId = new int[]{-1};
+                    try {
+                        usdManager.subscribe(builder.build(), mContext.getMainExecutor(),
+                                new UsdSubscribeCallbackImpl(cmdId, latch, allocatedSessionId));
+                        if (latch.await(5, TimeUnit.SECONDS)) {
+                            if (allocatedSessionId[0] != -1) {
+                                pw.println("SessionId: " + allocatedSessionId[0]);
+                                return 0;
+                            } else {
+                                pw.println("Failed to start subscribe (check logcat)");
+                                return -1;
+                            }
+                        } else {
+                            pw.println("Timeout waiting for subscribe to start");
+                            return -1;
+                        }
+                    } catch (Exception e) {
+                        pw.println("Failed to subscribe: " + e);
+                        return -1;
+                    }
+                }
+                case "usd-cancel": {
+                    if (!SdkLevel.isAtLeastB()) {
+                        pw.println("This command requires API level 36+ (Android B).");
+                        return -1;
+                    }
+                    Integer usdPublishSessionId = null;
+                    Integer usdSubscribeSessionId = null;
+
+                    String usdOption = getNextOption();
+                    while (usdOption != null) {
+                        switch (usdOption) {
+                            case "-p" -> usdPublishSessionId =
+                                Integer.parseInt(getNextArgRequired());
+                            case "-s" -> usdSubscribeSessionId =
+                                Integer.parseInt(getNextArgRequired());
+                            default -> pw.println("Ignoring unknown option " + usdOption);
+                        }
+                        usdOption = getNextOption();
+                    }
+
+                    if (usdPublishSessionId == null && usdSubscribeSessionId == null) {
+                        pw.println("Error: Specify either -p <sessionId> (to cancel publish) or"
+                                    + "-s <sessionId> (to cancel subscribe)");
+                        return -1;
+                    }
+
+                    if (usdPublishSessionId != null) {
+                        PublishSession session = sUsdPublishSessions.get(usdPublishSessionId);
+                        if (session != null) {
+                            session.cancel();
+                            sUsdPublishSessions.remove(usdPublishSessionId);
+                            pw.println("Cancelled USD publish session: " + usdPublishSessionId);
+                        } else {
+                            pw.println("No active USD publish session found with ID: "
+                                           + usdPublishSessionId);
+                        }
+                    }
+                    if (usdSubscribeSessionId != null) {
+                        SubscribeSession session = sUsdSubscribeSessions.get(usdSubscribeSessionId);
+                        if (session != null) {
+                            session.cancel();
+                            sUsdSubscribeSessions.remove(usdSubscribeSessionId);
+                            pw.println("Cancelled USD subscribe session: " + usdSubscribeSessionId);
+                        } else {
+                            pw.println("No active USD subscribe session found with ID: "
+                                           + usdSubscribeSessionId);
+                        }
+                    }
+                    return 0;
+                }
                 default:
                     return handleDefaultCommands(cmd);
             }
@@ -3626,6 +4259,8 @@ public class WifiShellCommand extends BasicShellCommandHandler {
                 configuration.hiddenSSID = true;
             } else if (option.equals("-p")) {
                 configuration.shared = false;
+            } else if (option.equals("-M")) {
+                configuration.setManaged(true);
             } else {
                 pw.println("Ignoring unknown option " + option);
             }
@@ -4169,6 +4804,7 @@ public class WifiShellCommand extends BasicShellCommandHandler {
         pw.println("    -d - Mark the network autojoin disabled.");
         pw.println("    -h - Mark the network hidden.");
         pw.println("    -p - Mark the network private (not shared).");
+        pw.println("    -M - Mark the network as managed.");
         pw.println("    -b <bssid> - Set specific BSSID.");
         pw.println("    -r auto|none|persistent|non_persistent - MAC randomization scheme for the"
                 + " network");
@@ -4190,6 +4826,7 @@ public class WifiShellCommand extends BasicShellCommandHandler {
         pw.println("    -d - Mark the network autojoin disabled.");
         pw.println("    -h - Mark the network hidden.");
         pw.println("    -p - Mark the network private (not shared).");
+        pw.println("    -M - Mark the network as managed.");
         pw.println("    -b <bssid> - Set specific BSSID.");
         pw.println("    -r auto|none|persistent|non_persistent - MAC randomization scheme for the"
                 + " network");
@@ -4298,6 +4935,7 @@ public class WifiShellCommand extends BasicShellCommandHandler {
                 + " [-y <positive_button_text>]"
                 + " [-n <negative_button_text>]"
                 + " [-x <neutral_button_text>]"
+                + " [-b <positive_button_id>]"
                 + " [-c <timeout_millis>]");
         pw.println("    Launches a simple dialog and waits up to 15 seconds to"
                 + " print the response.");
@@ -4307,6 +4945,7 @@ public class WifiShellCommand extends BasicShellCommandHandler {
         pw.println("    -y - Positive Button Text");
         pw.println("    -n - Negative Button Text");
         pw.println("    -x - Neutral Button Text");
+        pw.println("    -b - Positive Button ID");
         pw.println("    -c - Optional timeout in milliseconds");
         pw.println("  launch-dialog-simple-legacy [-t <title>] [-m <message>]"
                 + " [-l <url> <url_start> <url_end>] [-y <positive_button_text>]"
@@ -4320,14 +4959,13 @@ public class WifiShellCommand extends BasicShellCommandHandler {
         pw.println("    -n - Negative Button Text");
         pw.println("    -x - Neutral Button Text");
         pw.println("    -c - Optional timeout in milliseconds");
-        pw.println("  launch-dialog-p2p-invitation-sent <device_name> [-d <pin>] [-m <password>]"
-                + " [-i <display_id>]");
+        pw.println("  launch-dialog-p2p-invitation-sent <device_name> [-d <pin>] [-m <password>]");
         pw.println("    Launches a P2P Invitation Sent dialog.");
         pw.println("    <device_name> - Name of the device the invitation was sent to");
         pw.println("    <pin> - PIN for the invited device to input");
         pw.println("    <password> - Password for the invited device to input");
         pw.println("  launch-dialog-p2p-invitation-received <device_name> [-p] [-k] [-d <pin>] "
-                + "[-m <password>] [-i <display_id>] [-c <timeout_millis>]");
+                + "[-m <password>] [-c <timeout_millis>]");
         pw.println("    Launches a P2P Invitation Received dialog and waits up to 15 seconds to"
                 + " print the response.");
         pw.println("    <device_name> - Name of the device sending the invitation");
@@ -4335,7 +4973,6 @@ public class WifiShellCommand extends BasicShellCommandHandler {
         pw.println("    -k - Show Password input");
         pw.println("    -d - Display PIN <pin>");
         pw.println("    -m - Display Password <password>");
-        pw.println("    -i - Display ID");
         pw.println("    -c - Optional timeout in milliseconds");
         pw.println("  query-interface <uid> <package_name> STA|AP|AWARE|DIRECT [-new]");
         pw.println(
@@ -4403,6 +5040,30 @@ public class WifiShellCommand extends BasicShellCommandHandler {
         pw.println("    Gets whether the carrier network offload is enabled or not for this subId");
         pw.println("  list-interface-names");
         pw.println("    Lists all available wifi interfaces names.");
+        pw.println("  get-pd-status");
+        pw.println("    Gets whether the Proximity Detection (WifiRttManager) is available.");
+        pw.println("  get-pd-capabilities");
+        pw.println("    Gets the Proximity Detection capabilities.");
+        pw.println("  get-pd-device-name");
+        pw.println("    Gets the Proximity Detection device name.");
+        pw.println("  get-pd-mac-address");
+        pw.println("    Gets the Proximity Detection MAC address.");
+        pw.println("  pd-range-request -m <mac_address> [-r seeker|advertiser] [-k <hex>]"
+                + " [-p <string>] [-K <hex>] [-f <freq>] [-i <interval>] [-b <burst_size>]"
+                + " [-n <min_time>] [-x <max_time>]");
+        pw.println("    Starts continuous Proximity Detection ranging.");
+        pw.println("    -m <mac_address> - Peer MAC address (Required).");
+        pw.println("    -r seeker|advertiser - Ranging service role (Default: seeker).");
+        pw.println("    -k <hex> - Seeker device identity key in hex.");
+        pw.println("    -p <string> - Password for SAE.");
+        pw.println("    -K <hex> - PMK in hex.");
+        pw.println("    -f <freq> - Discovery channel frequency in MHz (Default: 5745).");
+        pw.println("    -i <interval> - Continuous ranging interval in ms (Default: 1000).");
+        pw.println("    -b <burst_size> - RTT burst size (Default: 2).");
+        pw.println("    -n <min_time> - Min time between measurements in microseconds.");
+        pw.println("    -x <max_time> - Max time between measurements in microseconds.");
+        pw.println("  pd-range-cancel");
+        pw.println("    Stops continuous Proximity Detection ranging.");
     }
 
     private void onHelpPrivileged(PrintWriter pw) {
@@ -4799,6 +5460,12 @@ public class WifiShellCommand extends BasicShellCommandHandler {
         pw.println("  nl80211-signal-poll <iface> [-n]");
         pw.println("    Prints out the result of Nl80211Native.signalPoll on the given interface.");
         pw.println("    -n Use direct nl80211 implementation instead of wificond.");
+        pw.println("  set-bcn-miss-timeout <iface> <seconds>");
+        pw.println("    Sets the beacon miss timeout via Nl80211Native.");
+        pw.println("  get-bcn-miss-timeout <iface>");
+        pw.println("    Gets the beacon miss timeout via Nl80211Native.");
+        pw.println("  set-mobility-detection-notification-enabled");
+        pw.println("    Sets whether mobility detection notification should be available.");
     }
 
     @Override

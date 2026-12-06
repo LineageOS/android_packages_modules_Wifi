@@ -16,6 +16,7 @@
 
 package com.android.server.wifi.aware;
 
+import android.net.wifi.aware.AwarePairingConfig;
 import android.net.wifi.aware.Characteristics;
 import android.os.Bundle;
 
@@ -49,12 +50,14 @@ public class Capabilities {
     public boolean is6gSupported;
     public boolean isHeSupported;
     public boolean isPeriodicRangingSupported;
+    public boolean isRangingSupported;
     public int maxSupportedRangingPktBandWidth;
     public int maxSupportedRxChains;
     public int supportedPeriodicRangingIntervals =
             Characteristics.SUPPORTED_PERIODIC_RANGING_INTERVAL_NONE;
     public int ndpSessionLimit;
     public int gtkCipherSuites;
+    public int ndiLimit;
 
     /**
      * Converts the internal capabilities to a parcelable & potentially app-facing
@@ -74,12 +77,22 @@ public class Capabilities {
         bundle.putBoolean(Characteristics.KEY_IS_INSTANT_COMMUNICATION_MODE_SUPPORTED,
                 isInstantCommunicationModeSupported);
         bundle.putInt(Characteristics.KEY_MAX_NDP_NUMBER, getMaxNdpSessions());
-        bundle.putInt(Characteristics.KEY_MAX_NDI_NUMBER, maxNdiInterfaces);
+        bundle.putInt(Characteristics.KEY_MAX_NDI_NUMBER, getNDILimit());
         bundle.putInt(Characteristics.KEY_MAX_PUBLISH_NUMBER, maxPublishes);
         bundle.putInt(Characteristics.KEY_MAX_SUBSCRIBE_NUMBER, maxSubscribes);
         bundle.putBoolean(Characteristics.KEY_SUPPORT_NAN_PAIRING, isNanPairingSupported);
+        if (isNanPairingSupported) {
+            bundle.putInt(Characteristics.KEY_SUPPORTED_OFFLOAD_BOOTSTRAPPING_METHODS,
+                    AwarePairingConfig.PAIRING_BOOTSTRAPPING_PIN_CODE_DISPLAY
+                    | AwarePairingConfig.PAIRING_BOOTSTRAPPING_PIN_CODE_KEYPAD
+                    | AwarePairingConfig.PAIRING_BOOTSTRAPPING_PASSPHRASE_DISPLAY
+                    | AwarePairingConfig.PAIRING_BOOTSTRAPPING_PASSPHRASE_KEYPAD);
+        } else {
+            bundle.putInt(Characteristics.KEY_SUPPORTED_OFFLOAD_BOOTSTRAPPING_METHODS, 0);
+        }
         bundle.putBoolean(Characteristics.KEY_SUPPORT_SUSPENSION, isSuspensionSupported);
-        bundle.putBoolean(Characteristics.KEY_SUPPORT_PERIODIC_RANGING, isPeriodicRangingSupported);
+        bundle.putBoolean(Characteristics.KEY_SUPPORT_PERIODIC_RANGING,
+                isPeriodicRangingSupported);
         bundle.putInt(Characteristics.KEY_MAX_SUPPORTED_RANGING_PKT_BANDWIDTH,
                 maxSupportedRangingPktBandWidth);
         bundle.putInt(Characteristics.KEY_MAX_SUPPORTED_RX_CHAINS, maxSupportedRxChains);
@@ -98,6 +111,16 @@ public class Capabilities {
         return maxNdpSessions;
     }
 
+    /**
+     * Get the max NDI limit.
+     */
+    public int getNDILimit() {
+        if (ndiLimit > 0) {
+            return Math.min(ndiLimit, maxNdiInterfaces);
+        }
+        return maxNdiInterfaces;
+    }
+
     JSONObject toJSON() throws JSONException {
         JSONObject j = new JSONObject();
         j.put("maxConcurrentAwareClusters", maxConcurrentAwareClusters);
@@ -107,8 +130,8 @@ public class Capabilities {
         j.put("maxMatchFilterLen", maxMatchFilterLen);
         j.put("maxServiceSpecificInfoLen", maxServiceSpecificInfoLen);
         j.put("maxExtendedServiceSpecificInfoLen", maxExtendedServiceSpecificInfoLen);
-        j.put("maxNdiInterfaces", maxNdiInterfaces);
-        j.put("maxNdpSessions", maxNdpSessions);
+        j.put("maxNdiInterfaces", getNDILimit());
+        j.put("maxNdpSessions", getMaxNdpSessions());
         j.put("maxAppInfoLen", maxAppInfoLen);
         j.put("maxQueuedTransmitMessages", maxQueuedTransmitMessages);
         j.put("maxSubscribeInterfaceAddresses", maxSubscribeInterfaceAddresses);
@@ -120,6 +143,7 @@ public class Capabilities {
         j.put("isNanPairingSupported", isNanPairingSupported);
         j.put("isSuspensionSupported", isSuspensionSupported);
         j.put("isPeriodicRangingSupported", isPeriodicRangingSupported);
+        j.put("isRangingSupported", isRangingSupported);
         j.put("maxSupportedRangingPktBandWidth", maxSupportedRangingPktBandWidth);
         j.put("maxSupportedRxChains", maxSupportedRxChains);
         return j;
@@ -144,9 +168,9 @@ public class Capabilities {
                 + ", maxExtendedServiceSpecificInfoLen="
                 + maxExtendedServiceSpecificInfoLen
                 + ", maxNdiInterfaces="
-                + maxNdiInterfaces
+                + getNDILimit()
                 + ", maxNdpSessions="
-                + maxNdpSessions
+                + getMaxNdpSessions()
                 + ", maxAppInfoLen="
                 + maxAppInfoLen
                 + ", maxQueuedTransmitMessages="
@@ -173,6 +197,8 @@ public class Capabilities {
                 + isHeSupported
                 + ", isPeriodicRangingSupported="
                 + isPeriodicRangingSupported
+                + ", isRangingSupported="
+                + isRangingSupported
                 + ", maxSupportedRangingPktBandWidth="
                 + maxSupportedRangingPktBandWidth
                 + ",maxSupportedRxChains="

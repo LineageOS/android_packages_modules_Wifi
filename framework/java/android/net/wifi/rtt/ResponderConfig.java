@@ -23,6 +23,7 @@ import static android.net.wifi.ScanResult.InformationElement.EID_HT_CAPABILITIES
 import static android.net.wifi.ScanResult.InformationElement.EID_VHT_CAPABILITIES;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
@@ -58,7 +59,7 @@ public final class ResponderConfig implements Parcelable {
     private static final String TAG = "ResponderConfig";
     private static final int AWARE_BAND_2_DISCOVERY_CHANNEL = 2437;
 
-    /** @hide */
+    @Hide
     @IntDef({RESPONDER_AP, RESPONDER_STA, RESPONDER_P2P_GO, RESPONDER_P2P_CLIENT, RESPONDER_AWARE})
     @Retention(RetentionPolicy.SOURCE)
     public @interface ResponderType {
@@ -77,26 +78,23 @@ public final class ResponderConfig implements Parcelable {
 
     /**
      * Responder is a Wi-Fi Direct Group Owner (GO).
-     * @hide
      */
     @SystemApi
     public static final int RESPONDER_P2P_GO = 2;
 
     /**
      * Responder is a Wi-Fi Direct Group Client.
-     * @hide
      */
     @SystemApi
     public static final int RESPONDER_P2P_CLIENT = 3;
 
     /**
      * Responder is a Wi-Fi Aware device.
-     * @hide
      */
     @SystemApi
     public static final int RESPONDER_AWARE = 4;
 
-    /** @hide */
+    @Hide
     @IntDef({
             CHANNEL_WIDTH_20MHZ, CHANNEL_WIDTH_40MHZ, CHANNEL_WIDTH_80MHZ, CHANNEL_WIDTH_160MHZ,
             CHANNEL_WIDTH_80MHZ_PLUS_MHZ, CHANNEL_WIDTH_320MHZ})
@@ -107,47 +105,41 @@ public final class ResponderConfig implements Parcelable {
 
     /**
      * Channel bandwidth is 20 MHZ
-     * @hide
      */
     @SystemApi
     public static final int CHANNEL_WIDTH_20MHZ = 0;
 
     /**
      * Channel bandwidth is 40 MHZ
-     * @hide
      */
     @SystemApi
     public static final int CHANNEL_WIDTH_40MHZ = 1;
 
     /**
      * Channel bandwidth is 80 MHZ
-     * @hide
      */
     @SystemApi
     public static final int CHANNEL_WIDTH_80MHZ = 2;
 
     /**
      * Channel bandwidth is 160 MHZ
-     * @hide
      */
     @SystemApi
     public static final int CHANNEL_WIDTH_160MHZ = 3;
 
     /**
      * Channel bandwidth is 160 MHZ, but 80MHZ + 80MHZ
-     * @hide
      */
     @SystemApi
     public static final int CHANNEL_WIDTH_80MHZ_PLUS_MHZ = 4;
 
     /**
      * Channel bandwidth is 320 MHZ
-     * @hide
      */
     @SystemApi
     public static final int CHANNEL_WIDTH_320MHZ = 5;
 
-    /** @hide */
+    @Hide
     @IntDef({PREAMBLE_LEGACY, PREAMBLE_HT, PREAMBLE_VHT, PREAMBLE_HE, PREAMBLE_EHT})
     @Retention(RetentionPolicy.SOURCE)
     public @interface PreambleType {
@@ -155,35 +147,30 @@ public final class ResponderConfig implements Parcelable {
 
     /**
      * Preamble type: Legacy.
-     * @hide
      */
     @SystemApi
     public static final int PREAMBLE_LEGACY = 0;
 
     /**
      * Preamble type: HT.
-     * @hide
      */
     @SystemApi
     public static final int PREAMBLE_HT = 1;
 
     /**
      * Preamble type: VHT.
-     * @hide
      */
     @SystemApi
     public static final int PREAMBLE_VHT = 2;
 
     /**
      * Preamble type: HE.
-     * @hide
      */
     @SystemApi
     public static final int PREAMBLE_HE = 3;
 
     /**
      * Preamble type: EHT.
-     * @hide
      */
     @SystemApi
     public static final int PREAMBLE_EHT = 4;
@@ -194,7 +181,6 @@ public final class ResponderConfig implements Parcelable {
     /**
      * The MAC address of the Responder. Will be null if a Wi-Fi Aware peer identifier (the
      * peerHandle field) ise used to identify the Responder.
-     * @hide
      */
     @SystemApi
     @Nullable public final MacAddress macAddress;
@@ -202,33 +188,30 @@ public final class ResponderConfig implements Parcelable {
     /**
      * The peer identifier of a Wi-Fi Aware Responder. Will be null if a MAC Address (the macAddress
      * field) is used to identify the Responder.
-     * @hide
      */
     @SystemApi
     @Nullable public final PeerHandle peerHandle;
 
     /**
      * The peer identifier of a USD Responder. Will be -1 if not used.
-     * @hide
      */
+    @Hide
     private final int mUsdPeerId;
+
     /**
      * The device type of the Responder.
-     * @hide
      */
     @SystemApi
     public final int responderType;
 
     /**
      * Indicates whether the Responder device supports IEEE 802.11mc.
-     * @hide
      */
     @SystemApi
     public final boolean supports80211mc;
 
     /**
      * Indicates whether the Responder device supports IEEE 802.11az non-trigger based ranging.
-     * @hide
      */
     @SystemApi
     @FlaggedApi(Flags.FLAG_ANDROID_V_WIFI_API)
@@ -236,14 +219,12 @@ public final class ResponderConfig implements Parcelable {
 
     /**
      * Responder channel bandwidth, specified using {@link ChannelWidth}.
-     * @hide
      */
     @SystemApi
     public final int channelWidth;
 
     /**
      * The primary 20 MHz frequency (in MHz) of the channel of the Responder.
-     * @hide
      */
     @SystemApi
     public final int frequency;
@@ -252,7 +233,6 @@ public final class ResponderConfig implements Parcelable {
      * Not used if the {@link #channelWidth} is 20 MHz. If the Responder uses 40, 80, 160 or
      * 320 MHz, this is the center frequency (in MHz), if the Responder uses 80 + 80 MHz,
      * this is the center frequency of the first segment (in MHz).
-     * @hide
      */
     @SystemApi
     public final int centerFreq0;
@@ -260,14 +240,12 @@ public final class ResponderConfig implements Parcelable {
     /**
      * Only used if the {@link #channelWidth} is 80 + 80 MHz. If the Responder uses 80 + 80 MHz,
      * this is the center frequency of the second segment (in MHz).
-     * @hide
      */
     @SystemApi
     public final int centerFreq1;
 
     /**
      * The preamble used by the Responder, specified using {@link PreambleType}.
-     * @hide
      */
     @SystemApi
     public final int preamble;
@@ -280,8 +258,8 @@ public final class ResponderConfig implements Parcelable {
     /**
      * Constructs Responder configuration from the builder
      * @param builder See {@link Builder}
-     * @hide
      */
+    @Hide
     public ResponderConfig(Builder builder) {
         if (builder.mMacAddress == null && builder.mPeerHandle == null
                 && builder.mUsdPeerId == -1) {
@@ -328,7 +306,6 @@ public final class ResponderConfig implements Parcelable {
      * @param preamble        The preamble used by the Responder, specified using
      *                        {@link PreambleType}.
      * @deprecated            Use {@link Builder#build()} instead
-     * @hide
      */
     @Deprecated
     @SystemApi
@@ -378,7 +355,6 @@ public final class ResponderConfig implements Parcelable {
      * @param preamble        The preamble used by the Responder, specified using
      *                        {@link PreambleType}.
      * @deprecated            Use {@link Builder#build()} instead
-     * @hide
      */
     @Deprecated
     @SystemApi
@@ -428,8 +404,8 @@ public final class ResponderConfig implements Parcelable {
      *                        {@link PreambleType}.
      *
      * @deprecated            Use {@link Builder#build()} instead
-     * @hide
      */
+    @Hide
     @Deprecated
     public ResponderConfig(@NonNull MacAddress macAddress, @NonNull PeerHandle peerHandle,
             @ResponderType int responderType, boolean supports80211mc,
@@ -558,7 +534,6 @@ public final class ResponderConfig implements Parcelable {
     /**
      * Creates a Responder configuration from a MAC address corresponding to a Wi-Fi Aware
      * Responder. The Responder parameters are set to defaults.
-     * @hide
      */
     @SystemApi
     @NonNull
@@ -578,7 +553,6 @@ public final class ResponderConfig implements Parcelable {
     /**
      * Creates a Responder configuration from a {@link PeerHandle} corresponding to a Wi-Fi Aware
      * Responder. The Responder parameters are set to defaults.
-     * @hide
      */
     @SystemApi
     @NonNull
@@ -608,7 +582,6 @@ public final class ResponderConfig implements Parcelable {
      * @param secureRangingConfig The {@link SecureRangingConfig} containing the security
      *                            credentials for authentication.
      * @return A new {@link ResponderConfig} instance for the proximity detection peer.
-     * @hide
      */
     @SystemApi
     @RequiresApi(37)
@@ -630,10 +603,14 @@ public final class ResponderConfig implements Parcelable {
         boolean is11mcSupported = rangingInfo.is80211mcBasedRangingSupported();
         boolean is11azSupported = rangingInfo.isNtbSecureLtfRangingSupported()
                 || rangingInfo.isNtbNonSecureLtfRangingSupported();
-        int mcChannelWidth = translateFromScanResultToLocalChannelWidth(
-                rangingInfo.getMaxSupportedPacketWidth80211mcBased());
-        int azChannelWidth = translateFromScanResultToLocalChannelWidth(
-                rangingInfo.getMaxSupportedPacketWidthNtb());
+        int mcChannelWidth = is11mcSupported
+                ? translateFromScanResultToLocalChannelWidth(
+                        rangingInfo.getMaxSupportedPacketWidth80211mcBased())
+                : CHANNEL_WIDTH_20MHZ;
+        int azChannelWidth = is11azSupported
+                ? translateFromScanResultToLocalChannelWidth(
+                        rangingInfo.getMaxSupportedPacketWidthNtb())
+                : CHANNEL_WIDTH_20MHZ;
         int channelWidth = CHANNEL_WIDTH_20MHZ;
         if (is11mcSupported && is11azSupported) {
             // Take the upper bound of the bandwidth here, and check the device cap in
@@ -642,8 +619,12 @@ public final class ResponderConfig implements Parcelable {
         } else {
             channelWidth = is11azSupported ? azChannelWidth : mcChannelWidth;
         }
-        int mcPreamble = rangingInfo.getMaxSupportedPreamble80211mcBased();
-        int azPreamble = rangingInfo.getMaxSupportedPreambleNtb();
+        int mcPreamble = is11mcSupported
+                ? rangingInfo.getMaxSupportedPreamble80211mcBased()
+                : PREAMBLE_LEGACY;
+        int azPreamble = is11azSupported
+                ? rangingInfo.getMaxSupportedPreambleNtb()
+                : PREAMBLE_LEGACY;
         int preamble = PREAMBLE_LEGACY;
         if (is11mcSupported && is11azSupported) {
             // Take the upper bound of the preamble here, and check the device cap in
@@ -687,9 +668,8 @@ public final class ResponderConfig implements Parcelable {
      * Check whether the Responder configuration is valid.
      *
      * @return true if valid, false otherwise.
-     *
-     * @hide
      */
+    @Hide
     public boolean isValid(boolean awareSupported) {
         int identifierCount = 0;
         if (macAddress != null) identifierCount++;
@@ -836,9 +816,8 @@ public final class ResponderConfig implements Parcelable {
     /**
      * Gets the minimum time between IEEE 802.11az non-trigger based ranging measurements in
      * microseconds for the responder.
-     *
-     * @hide
      */
+    @Hide
     public long getNtbMinTimeBetweenMeasurementsMicros() {
         return mNtbMinMeasurementTime;
     }
@@ -846,23 +825,18 @@ public final class ResponderConfig implements Parcelable {
     /**
      * Gets the maximum time between IEEE 802.11az non-trigger based ranging measurements in
      * microseconds for the responder.
-     *
-     * @hide
      */
+    @Hide
     public long getNtbMaxTimeBetweenMeasurementsMicros() {
         return mNtbMaxMeasurementTime;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public void setNtbMinTimeBetweenMeasurementsMicros(long ntbMinMeasurementTime) {
         this.mNtbMinMeasurementTime = ntbMinMeasurementTime;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public void setNtbMaxTimeBetweenMeasurementsMicros(long ntbMaxMeasurementTime) {
         this.mNtbMaxMeasurementTime = ntbMaxMeasurementTime;
     }
@@ -881,7 +855,6 @@ public final class ResponderConfig implements Parcelable {
      * Get the proximity detection configuration.
      *
      * @return Proximity detection configuration. Returns null for non-proximity detection ranging.
-     * @hide
      */
     @SystemApi
     @RequiresApi(37)
@@ -1161,8 +1134,8 @@ public final class ResponderConfig implements Parcelable {
          * @param ntbMinMeasurementTime Minimum time between non-trigger based IEEE 802.11az
          *                              ranging measurements in units of  100 microseconds. Range of
          *                              values (0, 419430400).
-         * @hide
          */
+        @Hide
         public Builder setNtbMinTimeBetweenMeasurementsMicros(long ntbMinMeasurementTime) {
             if (mNtbMinMeasurementTime == 0 || mNtbMinMeasurementTime >= 419430400) {
                 throw new IllegalArgumentException(
@@ -1185,8 +1158,8 @@ public final class ResponderConfig implements Parcelable {
          * @param ntbMaxMeasurementTime Maximum time between non-trigger based IEEE 802.11az
          *                              ranging measurements in units of  10000 microseconds. Range
          *                              of values (0, 5242880000).
-         * @hide
          */
+        @Hide
         public Builder setNtbMaxTimeBetweenMeasurementsMicros(long ntbMaxMeasurementTime) {
             if (mNtbMaxMeasurementTime % 10000 != 0) {
                 throw new IllegalArgumentException("Should be a multiple of 10000 microseconds");
@@ -1234,7 +1207,6 @@ public final class ResponderConfig implements Parcelable {
          * @param pdConfig See {@link ProximityDetectionConfig }
 
          * @return Builder for chaining.
-         * @hide
          */
         @RequiresApi(37)
         @FlaggedApi(Flags.FLAG_PROXIMITY_RANGING)
@@ -1444,9 +1416,8 @@ public final class ResponderConfig implements Parcelable {
      *
      * @param scanResultChannelWidth the {@link ScanResult} defined channel width encoding
      * @return the translated channel width encoding
-     *
-     * @hide
      */
+    @Hide
     public static int translateFromScanResultToLocalChannelWidth(
             @WifiAnnotations.ChannelWidth int scanResultChannelWidth) {
         switch (scanResultChannelWidth) {
@@ -1473,9 +1444,8 @@ public final class ResponderConfig implements Parcelable {
      *
      * @param localChannelWidth the locally defined channel width encoding
      * @return the translated channel width encoding
-     *
-     * @hide
      */
+    @Hide
     public static int translateFromLocalToScanResultChannelWidth(
             @ChannelWidth int localChannelWidth) {
         switch (localChannelWidth) {
@@ -1502,9 +1472,8 @@ public final class ResponderConfig implements Parcelable {
      *
      * @param scanResultPreamble the channel width supplied
      * @return the local encoding of the Preamble
-     *
-     * @hide
      */
+    @Hide
     public static int translateFromScanResultToLocalPreamble(
             @WifiAnnotations.PreambleType int scanResultPreamble) {
         switch (scanResultPreamble) {
@@ -1529,9 +1498,8 @@ public final class ResponderConfig implements Parcelable {
      *
      * @param localPreamble the local preamble encoding
      * @return the {@link ScanResult} encoding of the Preamble
-     *
-     * @hide
      */
+    @Hide
     public static int translateFromLocalToScanResultPreamble(@PreambleType int localPreamble) {
         switch (localPreamble) {
             case PREAMBLE_LEGACY:

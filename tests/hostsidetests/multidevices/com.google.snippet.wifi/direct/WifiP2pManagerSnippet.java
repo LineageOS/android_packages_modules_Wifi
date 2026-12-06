@@ -23,6 +23,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.net.MacAddress;
 import android.net.NetworkInfo;
 import android.net.wifi.p2p.WifiP2pConfig;
 import android.net.wifi.p2p.WifiP2pDevice;
@@ -31,12 +32,16 @@ import android.net.wifi.p2p.WifiP2pGroup;
 import android.net.wifi.p2p.WifiP2pGroupList;
 import android.net.wifi.p2p.WifiP2pInfo;
 import android.net.wifi.p2p.WifiP2pManager;
+import android.net.wifi.p2p.WifiP2pUsdBasedLocalServiceAdvertisementConfig;
+import android.net.wifi.p2p.WifiP2pUsdBasedServiceDiscoveryConfig;
 import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo;
 import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceRequest;
 import android.net.wifi.p2p.nsd.WifiP2pServiceInfo;
 import android.net.wifi.p2p.nsd.WifiP2pServiceRequest;
 import android.net.wifi.p2p.nsd.WifiP2pUpnpServiceInfo;
 import android.net.wifi.p2p.nsd.WifiP2pUpnpServiceRequest;
+import android.net.wifi.p2p.nsd.WifiP2pUsdBasedServiceConfig;
+import android.net.wifi.p2p.nsd.WifiP2pUsdBasedServiceResponse;
 import android.os.Build;
 import android.os.Bundle;
 import android.widget.Button;
@@ -62,8 +67,11 @@ import com.google.android.mobly.snippet.rpc.RpcOptional;
 import com.google.android.mobly.snippet.util.Log;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -71,6 +79,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -228,6 +238,79 @@ public class WifiP2pManagerSnippet implements Snippet {
     }
 
     /**
+     * Checks if Wi-Fi Direct R2 and PCC (P2P Concurrent Connection) mode are supported.
+     * @return true if both R2 and PCC mode are supported, false otherwise.
+     */
+    @Rpc(description = "Checks if Wi-Fi Direct R2 is supported.")
+    public boolean wifiP2pIsWiFiDirectR2Supported() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            return false;
+        }
+        return mP2pManager.isWiFiDirectR2Supported();
+    }
+
+    /**
+     * Checks if PCC (P2P Concurrent Connection) mode is supported.
+     * @return true if PCC mode is supported, false otherwise.
+     */
+    @Rpc(description = "Checks if PCC (P2P Concurrent Connection) mode is supported.")
+    public boolean wifiP2pIsPccModeSupported() {
+        return wifiP2pIsWiFiDirectR2Supported() && mP2pManager.isPccModeSupported();
+    }
+
+    /**
+     * Request the p2p group information.
+     *
+     * @param callbackId The callback ID assigned by Mobly.
+     * @param channelId The ID of the channel for Wi-Fi P2P to operate on.
+     * @throws WifiP2pManagerException If got invalid channel ID.
+     */
+    @AsyncRpc(description = "Request the p2p group information.")
+    public void wifiP2pRequestGroupInfo(String callbackId,
+            @RpcDefault(value = "0") Integer channelId)
+            throws WifiP2pManagerException {
+        WifiP2pManager.Channel channel = getChannel(channelId);
+        mP2pManager.requestGroupInfo(channel, new GroupInfoListener(callbackId));
+    }
+
+    /**
+     * Gets the security type of the current P2P group.
+     * This should be called after a connection is established.
+     * @return The integer representing the security type
+     * (e.g., WifiP2pGroup.SECURITY_TYPE_WPA3_SAE).
+     * @throws Exception if no group is formed or another error occurs.
+     */
+    @Rpc(description = "Gets the security type of the current P2P group.")
+    public int wifiP2pGetSecurityType() throws Exception {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            throw new UnsupportedOperationException(
+                    "getSecurityType is not supported on this SDK level.");
+        }
+        // Use a CompletableFuture to wait for the asynchronous onGroupInfoAvailable
+        // callback.
+        final CompletableFuture<Integer> future = new CompletableFuture<>();
+
+        mP2pManager.requestGroupInfo(getChannel(0), new WifiP2pManager.GroupInfoListener() {
+            @Override
+            public void onGroupInfoAvailable(WifiP2pGroup group) {
+                if (group != null) {
+                    future.complete(group.getSecurityType());
+                } else {
+                    future.completeExceptionally(
+                            new Exception("Failed to get group info or group is not formed."));
+                }
+            }
+        });
+
+        try {
+            return future.get(10, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            throw (cause instanceof Exception) ? (Exception) cause : new Exception(cause);
+        }
+    }
+
+    /**
      * Initiate peer discovery. A discovery process involves scanning for available Wi-Fi peers for
      * the purpose of establishing a connection.
      *
@@ -240,6 +323,16 @@ public class WifiP2pManagerSnippet implements Snippet {
         WifiP2pManager.Channel channel = getChannel(channelId);
         String callbackId = UUID.randomUUID().toString();
         mP2pManager.discoverPeers(channel, new ActionListener(callbackId));
+        verifyActionListenerSucceed(callbackId);
+    }
+
+    @Rpc(description = "Initiate peer discovery on a specific frequency.")
+    public void wifiP2pDiscoverPeersOnSpecificFrequency(int frequencyMhz,
+            @RpcDefault(value = "0") Integer channelId) throws Throwable {
+        WifiP2pManager.Channel channel = getChannel(channelId);
+        String callbackId = UUID.randomUUID().toString();
+        mP2pManager.discoverPeersOnSpecificFrequency(channel, frequencyMhz,
+                new ActionListener(callbackId));
         verifyActionListenerSucceed(callbackId);
     }
 
@@ -311,6 +404,20 @@ public class WifiP2pManagerSnippet implements Snippet {
         Log.d("Creating wifi p2p group with config: " + String.valueOf(config));
         mP2pManager.createGroup(channel, config, actionListener);
         verifyActionListenerSucceed(callbackId);
+    }
+
+    /** Set the listening and operating channels for Wi-Fi P2P. */
+    @Rpc(description = "Set the listening and operating channels for Wi-Fi P2P.")
+    public Bundle wifiP2pSetChannels(
+            int listeningChannel,
+            int operatingChannel,
+            @RpcDefault(value = "0") Integer channelId
+    ) throws Throwable {
+        WifiP2pManager.Channel channel = getChannel(channelId);
+        String callbackId = UUID.randomUUID().toString();
+        mP2pManager.setWifiP2pChannels(channel, listeningChannel, operatingChannel,
+                new ActionListener(callbackId));
+        return waitActionListenerResult(callbackId);
     }
 
     /**
@@ -585,6 +692,28 @@ public class WifiP2pManagerSnippet implements Snippet {
     }
 
     /**
+     * Set group external gateway.
+     *
+     * @param gatewayAddress The external gateway IPv4 address or null to clear.
+     * @param channelId The ID of the channel for Wi-Fi P2P to operate on.
+     * @throws Throwable If the P2P operation failed or timed out.
+     */
+    @Rpc(description = "Set group external gateway.")
+    public void wifiP2pSetGroupExternalGateway(
+            @RpcOptional String gatewayAddress,
+            @RpcDefault(value = "0") Integer channelId) throws Throwable {
+        WifiP2pManager.Channel channel = getChannel(channelId);
+        String callbackId = UUID.randomUUID().toString();
+        Inet4Address inet4Address = null;
+        if (gatewayAddress != null) {
+            inet4Address = (Inet4Address) InetAddress.getByName(gatewayAddress);
+        }
+        mP2pManager.setGroupExternalGateway(channel, inet4Address,
+                new ActionListener(callbackId));
+        verifyActionListenerSucceed(callbackId);
+    }
+
+    /**
      * Request the number of persistent p2p group.
      *
      * @param callbackId The callback ID assigned by Mobly.
@@ -791,6 +920,144 @@ public class WifiP2pManagerSnippet implements Snippet {
         return mServiceRequestCnt;
     }
 
+    private WifiP2pUsdBasedServiceConfig buildUsdServiceConfig(JSONObject config)
+            throws JSONException {
+        String serviceName = config.getString("serviceName");
+        int protocolType = config.getInt("serviceProtocolType");
+        String serviceSpecificInfo = config.getString("serviceSpecificInfo");
+
+        return new WifiP2pUsdBasedServiceConfig.Builder(serviceName)
+                .setServiceProtocolType(protocolType)
+                .setServiceSpecificInfo(serviceSpecificInfo.getBytes())
+                .build();
+    }
+
+    /**
+     * Adds a USD-based service request.
+     */
+    @Rpc(description = "Adds a USD based service request.")
+    public int wifiP2pAddUsdServiceRequest(JSONObject config) throws Throwable {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            throw new UnsupportedOperationException("USD is not supported on this SDK level.");
+        }
+        WifiP2pUsdBasedServiceConfig usdConfig = buildUsdServiceConfig(config);
+        WifiP2pServiceRequest serviceRequest = new WifiP2pServiceRequest(usdConfig);
+
+        WifiP2pManager.Channel channel = getChannel(0); // Default channel 0
+        String callbackId = UUID.randomUUID().toString();
+        mP2pManager.addServiceRequest(channel, serviceRequest, new ActionListener(callbackId));
+        verifyActionListenerSucceed(callbackId);
+
+        mServiceRequestCnt += 1;
+        mServiceRequests.put(mServiceRequestCnt, serviceRequest);
+        return mServiceRequestCnt; // Return local ID for tracking
+    }
+
+    /**
+     * Starts USD based local service advertisement.
+     */
+    @Rpc(description = "Starts USD based local service advertisement.")
+    public void wifiP2pStartUsdBasedLocalServiceAdvertisement(
+            JSONObject usdServiceConfig,
+            JSONObject advertisementConfig,
+            @RpcDefault(value = "0") Integer channelId) throws Throwable {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            throw new UnsupportedOperationException("USD is not supported on this SDK level.");
+        }
+        WifiP2pManager.Channel channel = getChannel(channelId);
+
+        WifiP2pUsdBasedServiceConfig usdConfig = buildUsdServiceConfig(usdServiceConfig);
+        WifiP2pServiceInfo serviceInfo = new WifiP2pServiceInfo(usdConfig);
+
+        WifiP2pUsdBasedLocalServiceAdvertisementConfig.Builder advBuilder =
+                new WifiP2pUsdBasedLocalServiceAdvertisementConfig.Builder();
+        if (advertisementConfig.has("frequencyMhz")) {
+            advBuilder.setFrequencyMhz(advertisementConfig.getInt("frequencyMhz"));
+        }
+
+        String callbackId = UUID.randomUUID().toString();
+        mP2pManager.startUsdBasedLocalServiceAdvertisement(
+                channel, serviceInfo, advBuilder.build(), new ActionListener(callbackId));
+        verifyActionListenerSucceed(callbackId);
+    }
+
+    /**
+     * Initiates discovery for USD-based services.
+     */
+    @Rpc(description = "Initiates discovery for USD based services.")
+    public void wifiP2pDiscoverUsdBasedServices(
+            JSONObject config, @RpcDefault(value = "0") Integer channelId) throws Throwable {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            throw new UnsupportedOperationException("USD is not supported on this SDK level.");
+        }
+        WifiP2pManager.Channel channel = getChannel(channelId);
+        WifiP2pUsdBasedServiceDiscoveryConfig.Builder builder =
+                new WifiP2pUsdBasedServiceDiscoveryConfig.Builder();
+
+        if (config.has("frequenciesMhz")) {
+            JSONArray freqsJson = config.getJSONArray("frequenciesMhz");
+            int[] freqs = new int[freqsJson.length()];
+            for (int i = 0; i < freqsJson.length(); i++) {
+                freqs[i] = freqsJson.getInt(i);
+            }
+            builder.setFrequenciesMhz(freqs);
+        }
+
+        String callbackId = UUID.randomUUID().toString();
+        mP2pManager.discoverUsdBasedServices(
+                channel, builder.build(), new ActionListener(callbackId));
+        verifyActionListenerSucceed(callbackId);
+    }
+
+    /**
+     * Sets listeners for USD service discovery responses.
+     */
+    @AsyncRpc(description = "Sets listeners for USD service discovery responses.")
+    public void wifiP2pSetUsdServiceResponseListener(
+            String callbackId, @RpcDefault(value = "0") Integer channelId) throws Throwable {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            throw new UnsupportedOperationException("USD is not supported on this SDK level.");
+        }
+        WifiP2pManager.Channel channel = getChannel(channelId);
+        mP2pManager.setServiceResponseListener(
+                channel,
+                new WifiP2pManager.ServiceResponseListener() {
+                    @Override
+                    public void onServiceAvailable(int protocolType, byte[] responseData,
+                                                   WifiP2pDevice srcDevice) {
+                        Log.d(TAG + ": Legacy onServiceAvailable received, protocolType: "
+                                + protocolType);
+                        // Ignore: Legacy callback not used for USD-based discovery.
+                        // Implemented solely to satisfy Java compilation of the
+                        // ServiceResponseListener interface.
+                    }
+
+                    @Override
+                    public void onUsdBasedServiceAvailable(
+                            @NonNull WifiP2pDevice srcDevice,
+                            @NonNull WifiP2pUsdBasedServiceResponse usdResponseData) {
+
+                        SnippetEvent event = new SnippetEvent(
+                                callbackId, "onUsdBasedServiceAvailable");
+                        String specificInfoString;
+                        try {
+                            specificInfoString = new String(
+                                    usdResponseData.getServiceSpecificInfo());
+                        } catch (Throwable t) {
+                            Log.e(TAG + ": Failed to convert service specific info to string.", t);
+                            specificInfoString = "Conversion Error";
+                        }
+
+                        event.getData().putString("src_device_address", srcDevice.deviceAddress);
+                        event.getData().putInt(
+                                "protocol_type", usdResponseData.getServiceProtocolType());
+                        event.getData().putString("specific_info", specificInfoString);
+
+                        EventCache.getInstance().postEvent(event);
+                    }
+                });
+    }
+
     /**
      * Remove a service discovery request.
      *
@@ -907,6 +1174,83 @@ public class WifiP2pManagerSnippet implements Snippet {
     }
 
     /**
+     * Start listening for peers.
+     *
+     * @param channelId The ID of the channel for Wi-Fi P2P to operate on.
+     * @throws Throwable If the P2P operation failed or timed out, or got invalid channel ID.
+     */
+    @Rpc(description = "Start listening for peers.")
+    public void wifiP2pStartListening(
+            @RpcDefault(value = "0") Integer channelId
+    ) throws Throwable {
+        WifiP2pManager.Channel channel = getChannel(channelId);
+        String callbackId = UUID.randomUUID().toString();
+        mP2pManager.startListening(channel, new ActionListener(callbackId));
+        verifyActionListenerSucceed(callbackId);
+    }
+
+
+    /**
+     * Add an external approver for a specific peer.
+     *
+     * @param callbackId The callback ID assigned by Mobly.
+     * @param deviceAddress The peer MAC address which is bound to the external approver.
+     * @param channelId The ID of the channel for Wi-Fi P2P to operate on.
+     * @throws WifiP2pManagerException If got invalid channel ID.
+     */
+    @AsyncRpc(description = "Add an external approver for a specific peer.")
+    public void wifiP2pAddExternalApprover(String callbackId, String deviceAddress,
+            @RpcDefault(value = "0") Integer channelId) throws WifiP2pManagerException {
+        WifiP2pManager.Channel channel = getChannel(channelId);
+        MacAddress peerAddress = MacAddress.fromString(deviceAddress);
+        mP2pManager.addExternalApprover(channel, peerAddress,
+                new ExternalApproverRequestListener(callbackId));
+    }
+
+    /**
+     * Remove the external approver for a specific peer.
+     *
+     * @param deviceAddress The peer MAC address which is bound to the external approver.
+     * @param channelId The ID of the channel for Wi-Fi P2P to operate on.
+     * @throws Throwable If the P2P operation failed or timed out, or got invalid channel ID.
+     */
+    @Rpc(description = "Remove the external approver for a specific peer.")
+    public void wifiP2pRemoveExternalApprover(String deviceAddress,
+            @RpcDefault(value = "0") Integer channelId) throws Throwable {
+        WifiP2pManager.Channel channel = getChannel(channelId);
+        MacAddress peerAddress = MacAddress.fromString(deviceAddress);
+        String callbackId = UUID.randomUUID().toString();
+        mP2pManager.removeExternalApprover(channel, peerAddress, new ActionListener(callbackId));
+        verifyActionListenerSucceed(callbackId);
+    }
+
+    /**
+     * Set the connection request result for a peer.
+     *
+     * @param deviceAddress The peer MAC address which is bound to the external approver.
+     * @param result The response for the incoming request.
+     * @param pinOrPassword The WPS PIN or Wi-Fi Direct R2 pairing bootstrapping PIN/Password.
+     * @param channelId The ID of the channel for Wi-Fi P2P to operate on.
+     * @throws Throwable If the P2P operation failed or timed out, or got invalid channel ID.
+     */
+    @Rpc(description = "Set the connection request result for a peer.")
+    public void wifiP2pSetConnectionRequestResult(String deviceAddress, int result,
+            @RpcOptional String pinOrPassword, @RpcDefault(value = "0") Integer channelId)
+            throws Throwable {
+        WifiP2pManager.Channel channel = getChannel(channelId);
+        MacAddress peerAddress = MacAddress.fromString(deviceAddress);
+        String callbackId = UUID.randomUUID().toString();
+        if (pinOrPassword == null) {
+            mP2pManager.setConnectionRequestResult(channel, peerAddress, result,
+                    new ActionListener(callbackId));
+        } else {
+            mP2pManager.setConnectionRequestResult(channel, peerAddress, result, pinOrPassword,
+                    new ActionListener(callbackId));
+        }
+        verifyActionListenerSucceed(callbackId);
+    }
+
+    /**
      * Close the current P2P connection and indicate to the P2P service that connections created by
      * the app can be removed.
      */
@@ -1000,7 +1344,7 @@ public class WifiP2pManagerSnippet implements Snippet {
     }
 
     private static class ActionListener implements WifiP2pManager.ActionListener {
-        public static final String CALLBACK_EVENT_NAME = "WifiP2pManagerActionListenerCallback";
+        static final String CALLBACK_EVENT_NAME = "WifiP2pManagerActionListenerCallback";
         private final String mCallbackId;
         ActionListener(String callbackId) {
             this.mCallbackId = callbackId;
@@ -1024,7 +1368,7 @@ public class WifiP2pManagerSnippet implements Snippet {
 
     private static class  WifiP2pConnectionInfoListener
         implements WifiP2pManager.ConnectionInfoListener {
-        public static final String EVENT_NAME_ON_CONNECTION_INFO =
+        static final String EVENT_NAME_ON_CONNECTION_INFO =
             "WifiP2pOnConnectionInfoAvailable";
         private final String mCallbackId;
 
@@ -1043,8 +1387,26 @@ public class WifiP2pManagerSnippet implements Snippet {
         }
     }
 
+    private static class GroupInfoListener implements WifiP2pManager.GroupInfoListener {
+        static final String EVENT_NAME_ON_GROUP_INFO = "WifiP2pOnGroupInfoAvailable";
+
+        private final String mCallbackId;
+
+        GroupInfoListener(String callbackId) {
+            this.mCallbackId = callbackId;
+        }
+
+        @Override
+        public void onGroupInfoAvailable(WifiP2pGroup group) {
+            Log.d(TAG + ": onGroupInfoAvailable: " + (group == null ? "null" : group.toString()));
+            SnippetEvent event = new SnippetEvent(mCallbackId, EVENT_NAME_ON_GROUP_INFO);
+            event.getData().putBundle(EVENT_KEY_P2P_GROUP, BundleUtils.fromWifiP2pGroup(group));
+            EventCache.getInstance().postEvent(event);
+        }
+    }
+
     private static class DeviceInfoListener implements WifiP2pManager.DeviceInfoListener {
-        public static final String EVENT_NAME_ON_DEVICE_INFO = "WifiP2pOnDeviceInfoAvailable";
+        static final String EVENT_NAME_ON_DEVICE_INFO = "WifiP2pOnDeviceInfoAvailable";
 
         private final String mCallbackId;
 
@@ -1269,5 +1631,52 @@ public class WifiP2pManagerSnippet implements Snippet {
                     "Timed out waiting(" + timeout + " millis) for SnippetEvent: " + callbackId);
         }
         return result;
+    }
+
+    private static class ExternalApproverRequestListener
+            implements WifiP2pManager.ExternalApproverRequestListener {
+        private final String mCallbackId;
+
+        ExternalApproverRequestListener(String callbackId) {
+            this.mCallbackId = callbackId;
+        }
+
+        @Override
+        public void onAttached(MacAddress deviceAddress) {
+            Log.d(TAG + ": onAttached: " + deviceAddress.toString());
+            SnippetEvent event = new SnippetEvent(mCallbackId, "onAttached");
+            event.getData().putString("deviceAddress", deviceAddress.toString());
+            EventCache.getInstance().postEvent(event);
+        }
+
+        @Override
+        public void onDetached(MacAddress deviceAddress, int reason) {
+            Log.d(TAG + ": onDetached: " + deviceAddress.toString() + ", reason: " + reason);
+            SnippetEvent event = new SnippetEvent(mCallbackId, "onDetached");
+            event.getData().putString("deviceAddress", deviceAddress.toString());
+            event.getData().putInt("reason", reason);
+            EventCache.getInstance().postEvent(event);
+        }
+
+        @Override
+        public void onConnectionRequested(int requestType, WifiP2pConfig config,
+                WifiP2pDevice device) {
+            Log.d(TAG + ": onConnectionRequested: " + device.toString() + ", requestType: "
+                    + requestType);
+            SnippetEvent event = new SnippetEvent(mCallbackId, "onConnectionRequested");
+            event.getData().putInt("requestType", requestType);
+            event.getData().putBundle("config", BundleUtils.fromWifiP2pConfig(config));
+            event.getData().putBundle("device", BundleUtils.fromWifiP2pDevice(device));
+            EventCache.getInstance().postEvent(event);
+        }
+
+        @Override
+        public void onPinGenerated(MacAddress deviceAddress, String pin) {
+            Log.d(TAG + ": onPinGenerated: " + deviceAddress.toString() + ", pin: " + pin);
+            SnippetEvent event = new SnippetEvent(mCallbackId, "onPinGenerated");
+            event.getData().putString("deviceAddress", deviceAddress.toString());
+            event.getData().putString("pin", pin);
+            EventCache.getInstance().postEvent(event);
+        }
     }
 }

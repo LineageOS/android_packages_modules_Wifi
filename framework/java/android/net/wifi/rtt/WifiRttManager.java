@@ -25,6 +25,7 @@ import static android.annotation.RestrictedForEnvironment.ENVIRONMENT_SDK_RUNTIM
 
 import android.annotation.CallbackExecutor;
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.RequiresApi;
@@ -160,7 +161,7 @@ public class WifiRttManager {
     public static final String CHARACTERISTICS_KEY_INT_MAX_SUPPORTED_SECURE_HE_LTF_PROTO_VERSION =
             "key_max_supported_secure_he_ltf_proto_ver";
 
-    /** @hide */
+    @Hide
     @StringDef(prefix = { "CHARACTERISTICS_KEY_"}, value = {
             CHARACTERISTICS_KEY_BOOLEAN_ONE_SIDED_RTT,
             CHARACTERISTICS_KEY_BOOLEAN_LCI,
@@ -174,7 +175,7 @@ public class WifiRttManager {
     @Retention(RetentionPolicy.SOURCE)
     public @interface RttCharacteristicsKey {}
 
-    /** @hide */
+    @Hide
     public WifiRttManager(@NonNull Context context, @NonNull IWifiRttManager service) {
         mContext = context;
         mService = service;
@@ -235,8 +236,6 @@ public class WifiRttManager {
      *                 requested.
      * @param executor The Executor on which to run the callback.
      * @param callback A callback for the result of the ranging request.
-     *
-     * @hide
      */
     @SystemApi
     @RequiresPermission(allOf = {LOCATION_HARDWARE, ACCESS_FINE_LOCATION, CHANGE_WIFI_STATE,
@@ -294,8 +293,6 @@ public class WifiRttManager {
      * using {@link #startRanging(WorkSource, RangingRequest, Executor, RangingResultCallback)}.
      *
      * @param workSource The work-sources of the requesters.
-     *
-     * @hide
      */
     @SystemApi
     @RequiresPermission(allOf = {LOCATION_HARDWARE})
@@ -349,7 +346,6 @@ public class WifiRttManager {
      *         or {@code null} if the feature is not supported or currently unavailable.
      *
      * @throws UnsupportedOperationException if the API is not supported on this SDK version.
-     * @hide
      */
     @SystemApi
     @RequiresApi(37)
@@ -386,8 +382,6 @@ public class WifiRttManager {
      * @throws UnsupportedOperationException if the API is not supported on this SDK version.
      * @throws IllegalArgumentException if the {@code deviceName} is null, empty, or longer than
      *                                  32 characters.
-     *
-     * @hide
      */
     @SystemApi
     @RequiresApi(37)
@@ -432,8 +426,6 @@ public class WifiRttManager {
      * or if an error occurs.
      *
      * @throws UnsupportedOperationException if the API is not supported on this SDK version.
-     *
-     * @hide
      */
     @SystemApi
     @RequiresApi(37)
@@ -478,7 +470,6 @@ public class WifiRttManager {
      *
      * @throws UnsupportedOperationException if the API is not supported on this SDK version.
      * @throws IllegalArgumentException if the callback or executor is null.
-     * @hide
      */
     @RequiresApi(37)
     @SystemApi
@@ -532,7 +523,6 @@ public class WifiRttManager {
      *
      * @throws UnsupportedOperationException if the API is not supported on this SDK version.
      * @throws IllegalArgumentException if the callback is null.
-     * @hide
      */
     @RequiresApi(37)
     @SystemApi
@@ -583,8 +573,6 @@ public class WifiRttManager {
      *                 requested.
      * @param executor The Executor on which to run the callback.
      * @param callback A callback for the result of the ranging request.
-     *
-     * @hide
      */
     @SystemApi
     @RequiresApi(37)
@@ -646,8 +634,6 @@ public class WifiRttManager {
      * <p> Calling this when no continuous session is active has no effect.
      *
      * @param workSource The work-sources of the requesters.
-     *
-     * @hide
      */
     @SystemApi
     @RequiresApi(37)

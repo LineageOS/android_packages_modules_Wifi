@@ -131,6 +131,7 @@ import android.net.wifi.usd.SubscribeConfig;
 import android.net.wifi.util.Environment;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.Parcel;
 import android.os.RemoteException;
 import android.os.ServiceSpecificException;
 import android.os.test.TestLooper;
@@ -201,6 +202,8 @@ public class SupplicantStaIfaceHalAidlVendorImplTest extends WifiBaseTest {
     private static final String HS20_URL = "http://blahblah";
     private static final String SERVICE_NAME = "TestService";
     private static final long PMK_CACHE_EXPIRATION_IN_SEC = 1024;
+    private static final byte[] PMKID = {0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+                0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20};
     private static final byte[] CONNECTED_MAC_ADDRESS_BYTES = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05};
     private static final long TIME_START_MS = 0L;
     private static final int USD_CMD_ID = 12;
@@ -301,8 +304,7 @@ public class SupplicantStaIfaceHalAidlVendorImplTest extends WifiBaseTest {
                     return ssids;
                 });
         when(mWifiInjector.getSettingsConfigStore()).thenReturn(mWifiSettingsConfigStore);
-        when(android.net.wifi.flags.Flags.legacyKeystoreToWifiBlobstoreMigrationReadOnly())
-                .thenReturn(true);
+
         when(com.android.wifi.flags.Flags.proximityRangingImpl()).thenReturn(true);
         mDut = new SupplicantStaIfaceHalSpy(mContext, mWifiMonitor, mHandler, mClock,
                 mWifiMetrics, mWifiGlobals, mSsidTranslator, mWifiInjector);
@@ -1181,6 +1183,42 @@ public class SupplicantStaIfaceHalAidlVendorImplTest extends WifiBaseTest {
     }
 
     /**
+     * Tests that cached keyMgmtMask from ASSOCIATED is used on disconnect to notify wrong password.
+     */
+    @Test
+    public void testAuthFailurePasswordOnDisconnectWithCachedKeyMgmtMask() throws Exception {
+        executeAndValidateInitializationSequence();
+        assertNotNull(mISupplicantStaIfaceCallback);
+        executeAndValidateConnectSequenceWithKeyMgmt(0, false,
+                TRANSLATED_SUPPLICANT_SSID.toString(), WifiConfiguration.SECURITY_TYPE_SAE, null);
+
+        SupplicantStateChangeData stateChangeData = new SupplicantStateChangeData();
+        stateChangeData.newState = StaIfaceCallbackState.ASSOCIATED;
+        stateChangeData.id = 0;
+        stateChangeData.ssid = NativeUtil.byteArrayFromArrayList(
+                NativeUtil.decodeSsid(SUPPLICANT_SSID));
+        stateChangeData.bssid = NativeUtil.macAddressToByteArray(BSSID);
+        stateChangeData.keyMgmtMask = android.hardware.wifi.supplicant.KeyMgmtMask.WPA_PSK;
+        stateChangeData.filsHlpSent = false;
+        stateChangeData.frequencyMhz = 2412;
+        mISupplicantStaIfaceCallback.onSupplicantStateChanged(stateChangeData);
+
+        mISupplicantStaIfaceCallback.onStateChanged(
+                StaIfaceCallbackState.FOURWAY_HANDSHAKE,
+                NativeUtil.macAddressToByteArray(BSSID),
+                SUPPLICANT_NETWORK_ID,
+                NativeUtil.byteArrayFromArrayList(NativeUtil.decodeSsid(SUPPLICANT_SSID)), false);
+
+        int reasonCode = 3;
+        mISupplicantStaIfaceCallback.onDisconnected(
+                NativeUtil.macAddressToByteArray(BSSID), false, reasonCode);
+
+        verify(mWifiMonitor).broadcastAuthenticationFailureEvent(
+                eq(WLAN0_IFACE_NAME), eq(WifiManager.ERROR_AUTH_FAILURE_WRONG_PSWD), eq(-1),
+                eq(TRANSLATED_SUPPLICANT_SSID.toString()), eq(MacAddress.fromString(BSSID)));
+    }
+
+    /**
      * Tests that connection failure due to wrong password in WAPI-PSK network is notified.
      */
     @Test
@@ -1927,7 +1965,7 @@ public class SupplicantStaIfaceHalAidlVendorImplTest extends WifiBaseTest {
             ArgumentCaptor<PmkSaCacheData> pmkSaCacheCaptor =
                     ArgumentCaptor.forClass(PmkSaCacheData.class);
             verify(mISupplicantStaIfaceCallback).onPmkSaCacheAdded(pmkSaCacheCaptor.capture());
-            verifyOnPmkSaCacheAddedCallbackData(pmkCacheData, pmkSaCacheCaptor.getValue());
+            verifyOnPmkSaCacheAddedCallbackData(pmkCacheData, pmkSaCacheCaptor.getValue(), PMKID);
         } else {
             verify(mISupplicantStaIfaceCallback)
                     .onPmkCacheAdded(eq(PMK_CACHE_EXPIRATION_IN_SEC), eq(
@@ -1962,7 +2000,7 @@ public class SupplicantStaIfaceHalAidlVendorImplTest extends WifiBaseTest {
             ArgumentCaptor<PmkSaCacheData> pmkSaCacheCaptor =
                     ArgumentCaptor.forClass(PmkSaCacheData.class);
             verify(mISupplicantStaIfaceCallback).onPmkSaCacheAdded(pmkSaCacheCaptor.capture());
-            verifyOnPmkSaCacheAddedCallbackData(pmkCacheData, pmkSaCacheCaptor.getValue());
+            verifyOnPmkSaCacheAddedCallbackData(pmkCacheData, pmkSaCacheCaptor.getValue(), PMKID);
         } else {
             verify(mISupplicantStaIfaceCallback)
                     .onPmkCacheAdded(eq(PMK_CACHE_EXPIRATION_IN_SEC), eq(cacheDataArr));
@@ -2087,7 +2125,7 @@ public class SupplicantStaIfaceHalAidlVendorImplTest extends WifiBaseTest {
         executeAndValidateInitializationSequence();
         assertTrue(mDut.connectToNetwork(WLAN0_IFACE_NAME, config));
 
-        verify(mPmkCacheManager, never()).add(any(), anyInt(), any(), anyLong(), any());
+        verify(mPmkCacheManager, never()).add(any(), anyInt(), any(), anyLong(), any(), any());
         verify(mSupplicantStaNetworkMock, never()).setPmkCache(any(byte[].class));
         verify(mISupplicantStaIfaceCallback, never()).onPmkCacheAdded(
                 anyLong(), any(byte[].class));
@@ -2110,7 +2148,7 @@ public class SupplicantStaIfaceHalAidlVendorImplTest extends WifiBaseTest {
         executeAndValidateInitializationSequence();
         assertTrue(mDut.connectToNetwork(WLAN0_IFACE_NAME, config));
 
-        verify(mPmkCacheManager, never()).add(any(), anyInt(), any(), anyLong(), any());
+        verify(mPmkCacheManager, never()).add(any(), anyInt(), any(), anyLong(), any(), any());
         verify(mSupplicantStaNetworkMock, never()).setPmkCache(any(byte[].class));
         verify(mISupplicantStaIfaceCallback, never()).onPmkCacheAdded(
                 anyLong(), any(byte[].class));
@@ -2763,6 +2801,17 @@ public class SupplicantStaIfaceHalAidlVendorImplTest extends WifiBaseTest {
         verifySetEapAnonymousIdentity(false);
     }
 
+    @Test
+    public void testGetPmkid() {
+        mDut.mPmkCacheManager = mPmkCacheManager;
+        MacAddress bssid = MacAddress.fromString(BSSID);
+        byte[] pmkid = new byte[]{0x01, 0x02, 0x03, 0x04};
+        when(mPmkCacheManager.getPmkid(bssid)).thenReturn(pmkid);
+
+        assertArrayEquals(pmkid, mDut.getPmkid(bssid));
+        verify(mPmkCacheManager).getPmkid(bssid);
+    }
+
     private WifiConfiguration createTestWifiConfiguration() {
         WifiConfiguration config = new WifiConfiguration();
         config.networkId = SUPPLICANT_NETWORK_ID;
@@ -3239,7 +3288,7 @@ public class SupplicantStaIfaceHalAidlVendorImplTest extends WifiBaseTest {
             doAnswer(new MockAnswerUtil.AnswerWithArguments() {
                 public boolean answer(byte[] serializedData) throws Exception {
                     mISupplicantStaIfaceCallback.onPmkSaCacheAdded(createPmkSaCacheData(
-                            BSSID, PMK_CACHE_EXPIRATION_IN_SEC, serializedData));
+                            BSSID, PMK_CACHE_EXPIRATION_IN_SEC, serializedData, PMKID));
                     return true;
                 }
             }).when(mSupplicantStaNetworkMock)
@@ -3257,21 +3306,28 @@ public class SupplicantStaIfaceHalAidlVendorImplTest extends WifiBaseTest {
     }
 
     private PmkSaCacheData createPmkSaCacheData(String bssid,
-            long expirationTimeInSec, byte[] serializedEntry) {
+            long expirationTimeInSec, byte[] serializedEntry, byte[] pmkid) {
         PmkSaCacheData pmkSaData = new PmkSaCacheData();
         pmkSaData.bssid = NativeUtil.macAddressToByteArray(bssid);
         pmkSaData.expirationTimeInSec = expirationTimeInSec;
         pmkSaData.serializedEntry = serializedEntry;
+        pmkSaData.pmkid = pmkid;
         return pmkSaData;
     }
 
     private void verifyOnPmkSaCacheAddedCallbackData(ArrayList<Byte> pmkCacheData,
             PmkSaCacheData pmkSaCache) {
+        verifyOnPmkSaCacheAddedCallbackData(pmkCacheData, pmkSaCache, null);
+    }
+
+    private void verifyOnPmkSaCacheAddedCallbackData(List<Byte> pmkCacheData,
+            PmkSaCacheData pmkSaCache, byte[] pmkid) {
         assertNotNull(pmkSaCache);
         assertEquals(MacAddress.fromString(BSSID), MacAddress.fromBytes(pmkSaCache.bssid));
         assertEquals(PMK_CACHE_EXPIRATION_IN_SEC, pmkSaCache.expirationTimeInSec);
-        assertTrue(Arrays.equals(NativeUtil.byteArrayFromArrayList(pmkCacheData),
+        assertTrue(Arrays.equals(NativeUtil.byteArrayFromArrayList(new ArrayList<>(pmkCacheData)),
                 pmkSaCache.serializedEntry));
+        assertTrue(Arrays.equals(pmkid, pmkSaCache.pmkid));
     }
 
     /**
@@ -3644,6 +3700,32 @@ public class SupplicantStaIfaceHalAidlVendorImplTest extends WifiBaseTest {
         assertEquals(UsdServiceProtoType.GENERIC, halPublishConfig.usdBaseConfig.serviceProtoType);
         assertTrue(halPublishConfig.usdBaseConfig.isRangingEnabled);
         assertEquals(SERVICE_NAME, halPublishConfig.usdBaseConfig.serviceName);
+    }
+
+    @Test
+    public void testStartUsdPublishWithNullSelfDeviceIdentityKeyThrowsException() throws Exception {
+        assumeTrue(Environment.isSdkNewerThanB());
+        PublishConfig frameworkPublishConfig = new PublishConfig.Builder(SERVICE_NAME)
+                .setPublishType(PublishConfig.PUBLISH_TYPE_SOLICITED)
+                .setServiceSpecificInfo(SPECIFIC_SERVICE_INFO)
+                .setServiceProtoType(Config.SERVICE_PROTO_TYPE_GENERIC)
+                .setProximityRangingEnabled(true)
+                .build();
+        executeAndValidateInitializationSequence();
+        mDut.setupIface(WLAN0_IFACE_NAME);
+
+        doNothing().when(mISupplicantStaIfaceMock).startUsdPublish(
+                anyInt(), any(UsdPublishConfig.class));
+        assertTrue(mDut.startUsdPublish(WLAN0_IFACE_NAME, USD_CMD_ID, frameworkPublishConfig));
+        ArgumentCaptor<UsdPublishConfig> captor = ArgumentCaptor.forClass(UsdPublishConfig.class);
+        verify(mISupplicantStaIfaceMock).startUsdPublish(eq(USD_CMD_ID), captor.capture());
+        UsdPublishConfig halPublishConfig = captor.getValue();
+        Parcel parcel = Parcel.obtain();
+        try {
+            halPublishConfig.writeToParcel(parcel, 0);
+        } finally {
+            parcel.recycle();
+        }
     }
 
     /**

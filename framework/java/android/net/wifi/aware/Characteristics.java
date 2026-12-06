@@ -16,13 +16,14 @@
 
 package android.net.wifi.aware;
 
-import static com.android.wifi.flags.Flags.FLAG_AWARE_PERIODIC_RANGING_INTERVALS;
 import static com.android.ranging.flags.Flags.FLAG_RANGING_RTT_ENABLED;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.IntRange;
 import android.annotation.SystemApi;
+import com.android.wifi.flags.Flags;
 import android.net.wifi.WifiAnnotations;
 import android.os.Build;
 import android.os.Bundle;
@@ -40,52 +41,75 @@ import java.lang.annotation.RetentionPolicy;
  * The characteristics of the Wi-Fi Aware implementation.
  */
 public final class Characteristics implements Parcelable {
-    /** @hide */
+
+    @Hide
     public static final String KEY_MAX_SERVICE_NAME_LENGTH = "key_max_service_name_length";
-    /** @hide */
+
+    @Hide
     public static final String KEY_MAX_SERVICE_SPECIFIC_INFO_LENGTH =
             "key_max_service_specific_info_length";
-    /** @hide */
+
+    @Hide
     public static final String KEY_MAX_MATCH_FILTER_LENGTH = "key_max_match_filter_length";
-    /** @hide */
+
+    @Hide
     public static final String KEY_SUPPORTED_DATA_PATH_CIPHER_SUITES =
             "key_supported_data_path_cipher_suites";
-    /** @hide */
+
+    @Hide
     public static final String KEY_SUPPORTED_PAIRING_CIPHER_SUITES =
             "key_supported_pairing_cipher_suites";
-    /** @hide */
+
+    @Hide
     public static final String KEY_IS_INSTANT_COMMUNICATION_MODE_SUPPORTED =
             "key_is_instant_communication_mode_supported";
-    /** @hide */
+
+    @Hide
     public static final String KEY_MAX_NDP_NUMBER = "key_max_ndp_number";
-    /** @hide */
+
+    @Hide
     public static final String KEY_MAX_PUBLISH_NUMBER = "key_max_publish_number";
-    /** @hide */
+
+    @Hide
     public static final String KEY_MAX_SUBSCRIBE_NUMBER = "key_max_subscribe_number";
-    /** @hide */
+
+    @Hide
     public static final String KEY_MAX_NDI_NUMBER = "key_max_ndi_number";
-    /** @hide */
+
+    @Hide
     public static final String KEY_SUPPORT_NAN_PAIRING = "key_support_nan_pairing";
-    /** @hide */
+
+    @Hide
     public static final String KEY_SUPPORT_SUSPENSION = "key_support_suspension";
-    /** @hide */
+
+    @Hide
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     public static final String KEY_SUPPORT_PERIODIC_RANGING = "key_support_periodic_ranging";
-    /** @hide */
+
+    @Hide
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     public static final String KEY_MAX_SUPPORTED_RANGING_PKT_BANDWIDTH =
             "key_max_supported_ranging_pkt_bandwidth";
-    /** @hide */
+
+    @Hide
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     public static final String KEY_MAX_SUPPORTED_RX_CHAINS = "key_max_supported_rx_chains";
-    /** @hide */
-    @FlaggedApi(FLAG_AWARE_PERIODIC_RANGING_INTERVALS)
+
+    @Hide
     public static final String KEY_SUPPORTED_PERIODIC_RANGING_INTERVALS =
             "key_supported_periodic_ranging_intervals";
 
+    @Hide
+    @FlaggedApi(Flags.FLAG_AWARE_AUTO_PAIRING)
+    public static final String KEY_SUPPORTED_OFFLOAD_BOOTSTRAPPING_METHODS =
+            "key_supported_offload_bootstrapping_methods";
+
     private final Bundle mCharacteristics;
 
-    /** @hide : should not be created by apps */
+    /**
+     * : should not be created by apps
+     */
+    @Hide
     public Characteristics(Bundle characteristics) {
         mCharacteristics = characteristics;
     }
@@ -211,6 +235,21 @@ public final class Characteristics implements Parcelable {
     }
 
     /**
+     * Returns the supported bootstrapping methods for framework offloaded auto-pairing. Returns a
+     * combination of the {@code PAIRING_BOOTSTRAPPING_*} bitmask constants from {@link
+     * AwarePairingConfig}.
+     */
+    @FlaggedApi(Flags.FLAG_AWARE_AUTO_PAIRING)
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    @AwarePairingConfig.OffloadedBootstrappingMethod
+    public int getSupportedOffloadBootstrappingMethods() {
+        if (!SdkLevel.isAtLeastU()) {
+            throw new UnsupportedOperationException();
+        }
+        return mCharacteristics.getInt(KEY_SUPPORTED_OFFLOAD_BOOTSTRAPPING_METHODS);
+    }
+
+    /**
      * Check if Aware Suspension is supported. Aware Suspension is a mechanism of putting an Aware
      * connection in and out of a low-power mode while preserving the discovery sessions and data
      * paths.
@@ -225,7 +264,6 @@ public final class Characteristics implements Parcelable {
      * Periodic Ranging on Aware allows applications to get the asynchronous ranging
      * report periodically.
      * @return True if supported, false otherwise.
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -233,7 +271,7 @@ public final class Characteristics implements Parcelable {
         return mCharacteristics.getBoolean(KEY_SUPPORT_PERIODIC_RANGING);
     }
 
-    /** @hide */
+    @Hide
     @IntDef(flag = true, prefix = { "SUPPORTED_PERIODIC_RANGING_INTERVAL_" }, value = {
             SUPPORTED_PERIODIC_RANGING_INTERVAL_NONE,
             SUPPORTED_PERIODIC_RANGING_INTERVAL_128TU,
@@ -249,38 +287,28 @@ public final class Characteristics implements Parcelable {
 
     /**
      * Indicates that periodic ranging is not supported.
-     * @hide
      */
-    @FlaggedApi(FLAG_AWARE_PERIODIC_RANGING_INTERVALS)
     @SystemApi
     public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_NONE = 0;
 
-    /** @hide */
-    @FlaggedApi(FLAG_AWARE_PERIODIC_RANGING_INTERVALS)
     @SystemApi
     public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_128TU = 1 << 0;
-    /** @hide */
-    @FlaggedApi(FLAG_AWARE_PERIODIC_RANGING_INTERVALS)
+
     @SystemApi
     public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_256TU = 1 << 1;
-    /** @hide */
-    @FlaggedApi(FLAG_AWARE_PERIODIC_RANGING_INTERVALS)
+
     @SystemApi
     public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_512TU = 1 << 2;
-    /** @hide */
-    @FlaggedApi(FLAG_AWARE_PERIODIC_RANGING_INTERVALS)
+
     @SystemApi
     public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_1024TU = 1 << 3;
-    /** @hide */
-    @FlaggedApi(FLAG_AWARE_PERIODIC_RANGING_INTERVALS)
+
     @SystemApi
     public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_2048TU = 1 << 4;
-    /** @hide */
-    @FlaggedApi(FLAG_AWARE_PERIODIC_RANGING_INTERVALS)
+
     @SystemApi
     public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_4096TU = 1 << 5;
-    /** @hide */
-    @FlaggedApi(FLAG_AWARE_PERIODIC_RANGING_INTERVALS)
+
     @SystemApi
     public static final int SUPPORTED_PERIODIC_RANGING_INTERVAL_8192TU = 1 << 6;
 
@@ -291,15 +319,13 @@ public final class Characteristics implements Parcelable {
      * @return A bitmask of the supported intervals. The value will be a combination of the
      * {@code SUPPORTED_PERIODIC_RANGING_INTERVAL_*} constants, or
      * {@link #SUPPORTED_PERIODIC_RANGING_INTERVAL_NONE} if the feature is not supported.
-     * @hide
      */
-    @FlaggedApi(FLAG_AWARE_PERIODIC_RANGING_INTERVALS)
     @SystemApi
     public @SupportedPeriodicRangingIntervals int getSupportedPeriodicRangingIntervals() {
         return mCharacteristics.getInt(KEY_SUPPORTED_PERIODIC_RANGING_INTERVALS);
     }
 
-    /** @hide */
+    @Hide
     @IntDef(flag = true, prefix = { "SUPPORTED_RX_CHAINS_" }, value = {
             SUPPORTED_RX_CHAINS_UNSPECIFIED,
             SUPPORTED_RX_CHAINS_1,
@@ -310,23 +336,22 @@ public final class Characteristics implements Parcelable {
     @Retention(RetentionPolicy.SOURCE)
     public @interface SupportedRxChains {}
 
-    /** @hide */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
     public static final int SUPPORTED_RX_CHAINS_1 = 1;
-    /** @hide */
+
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
     public static final int SUPPORTED_RX_CHAINS_2 = 2;
-    /** @hide */
+
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
     public static final int SUPPORTED_RX_CHAINS_3 = 3;
-    /** @hide */
+
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
     public static final int SUPPORTED_RX_CHAINS_4 = 4;
-    /** @hide */
+
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
     public static final int SUPPORTED_RX_CHAINS_UNSPECIFIED = 0;
@@ -335,7 +360,6 @@ public final class Characteristics implements Parcelable {
      * Get the supported number of receive chains.
      *
      * @return Number of supported receive chains.
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -350,7 +374,6 @@ public final class Characteristics implements Parcelable {
      * {@link ScanResult#CHANNEL_WIDTH_20MHZ}, {@link ScanResult#CHANNEL_WIDTH_40MHZ},
      * {@link ScanResult#CHANNEL_WIDTH_80MHZ}, {@link ScanResult#CHANNEL_WIDTH_160MHZ},
      * or {@link ScanResult#CHANNEL_WIDTH_320MHZ}.
-     * @hide
      */
     @FlaggedApi(FLAG_RANGING_RTT_ENABLED)
     @SystemApi
@@ -358,7 +381,7 @@ public final class Characteristics implements Parcelable {
         return mCharacteristics.getInt(KEY_MAX_SUPPORTED_RANGING_PKT_BANDWIDTH);
     }
 
-    /** @hide */
+    @Hide
     @IntDef(flag = true, prefix = { "WIFI_AWARE_CIPHER_SUITE_" }, value = {
             WIFI_AWARE_CIPHER_SUITE_NONE,
             WIFI_AWARE_CIPHER_SUITE_NCS_SK_128,
@@ -405,17 +428,17 @@ public final class Characteristics implements Parcelable {
 
     /**
      * Wi-Fi Aware supported cipher suite representing GTK 128: 128 bit group key.
-     * @hide
      */
+    @Hide
     public static final int WIFI_AWARE_CIPHER_SUITE_GTK_128 = 1 << 6;
 
     /**
      * Wi-Fi Aware supported cipher suite representing GTK 256: 256 bit group key.
-     * @hide
      */
+    @Hide
     public static final int WIFI_AWARE_CIPHER_SUITE_GTK_256 = 1 << 7;
 
-    /** @hide */
+    @Hide
     @IntDef(flag = true, prefix = { "WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_" }, value = {
             WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128,
             WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_256
